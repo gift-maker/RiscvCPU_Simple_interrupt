@@ -13,12 +13,12 @@ module tb_top;
         $dumpvars(0, tb_top);
         rst = 1;
         #12 rst = 0;
-#600;
-$display("=== Load-Use Stall 验证 ===");
-$display("x1 = %0d (expect 10)", u_top.u_regfile.regs[1]);
-$display("x2 = %0d (expect 15)", u_top.u_regfile.regs[2]);
-$display("x3 = %0d (expect 10)", u_top.u_regfile.regs[3]);
-$display("mem[0] = %0d (expect 10)", u_top.u_dmem.mem[0]);
+#500;
+$display("=== 控制冒险 Flush 验证 ===");
+$display("x1 = %0d (expect 5)",  u_top.u_regfile.regs[1]);
+$display("x2 = %0d (expect 5)",  u_top.u_regfile.regs[2]);
+$display("x3 = %0d (expect 1)",  u_top.u_regfile.regs[3]);
+$display("x4 = %0d (expect 7)",  u_top.u_regfile.regs[4]);
         $finish;
     end
 endmodule

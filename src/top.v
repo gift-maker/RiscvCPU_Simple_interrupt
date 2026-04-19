@@ -159,7 +159,7 @@ module top (
 
     // IF/ID
     always @(posedge clk or posedge rst) begin
-        if (rst) begin
+        if (rst||ex_pc_src) begin// flush 清0
             IF_ID_pc   <= 0;
             IF_ID_inst <= 0;
         end else if (stall) begin  //什么都不写，保持原值
@@ -171,7 +171,7 @@ module top (
 
     // ID/EX
     always @(posedge clk or posedge rst) begin
-        if (rst||stall) begin//如果复位或阻塞，ID/EX 寄存器都清零（NOP）    
+        if (rst||stall||ex_pc_src) begin//如果复位或阻塞或flush，ID/EX 寄存器都清零（NOP）    
             ID_EX_pc         <= 0;
             ID_EX_rdata1     <= 0;
             ID_EX_rdata2     <= 0;
