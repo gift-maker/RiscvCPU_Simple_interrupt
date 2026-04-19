@@ -1,6 +1,15 @@
-module top (
-    input clk,
-    input rst
+module SCPU(
+    input         clk,
+    input         reset,
+    input         MIO_ready,    // 暂时不用，接1
+    input  [31:0] inst_in,      // 指令从外部ROM来
+    input  [31:0] Data_in,      // 数据从MIO_BUS来
+    output        mem_w,        // 写使能，送给MIO_BUS
+    output [31:0] PC_out,       // 送给IMEM取指
+    output [31:0] Addr_out,     // 数据地址，送给MIO_BUS
+    output [31:0] Data_out,     // 写数据，送给MIO_BUS
+    output        CPU_MIO,      // 暂时不用，接0
+    input         INT           // 中断，暂时不用
 );
     wire [31:0] pc;
     wire [31:0] inst;
@@ -71,18 +80,12 @@ module top (
 
     // IF级
     pc_reg u_pc (
-        .clk(clk), .rst(rst),
+        .clk(clk), .rst(reset),
         .stall(stall),
         .flush(ex_pc_src),
         .flush_addr(ex_branch_target),
         .pc(pc)
     );
-
-    imem u_imem (
-        .addr(pc),
-        .inst(inst)
-    );
-
     // ID级：读 IF_ID 寄存器
     ctrl u_ctrl (
         .opcode(IF_ID_inst[6:0]),
@@ -102,10 +105,6 @@ module top (
         .rdata1(rdata1), .rdata2(rdata2)
     );
 
-    imm_gen u_imm_gen (
-        .inst(IF_ID_inst),
-        .imm(imm)
-    );
 
     // EX级：读 ID_EX 寄存器
     alu_ctrl u_alu_ctrl (
@@ -124,16 +123,11 @@ module top (
         .negative(negative),
         .carry_out(carry_out)
     );
-
-    // MEM级：读 EX_MEM 寄存器
-    dmem u_dmem (
-        .clk(clk),
-        .addr(EX_MEM_alu_result),
-        .wdata(EX_MEM_rdata2),
-        .rdata(mem_rdata),
-        .mem_read(EX_MEM_mem_read),
-        .mem_write(EX_MEM_mem_write)
+    imm_gen u_imm_gen (
+    .inst(IF_ID_inst),
+    .imm(imm)
     );
+    // MEM级：读 EX_MEM 寄存器
     // 前递单元实例化
     forwarding_unit u_fwd (
     .id_ex_rs1      (ID_EX_rs1),
@@ -158,8 +152,8 @@ module top (
     //流水线寄存器锁存逻辑
 
     // IF/ID
-    always @(posedge clk or posedge rst) begin
-        if (rst||ex_pc_src) begin// flush 清0
+    always @(posedge clk or posedge reset) begin
+        if (reset||ex_pc_src) begin// flush 清0
             IF_ID_pc   <= 0;
             IF_ID_inst <= 0;
         end else if (stall) begin  //什么都不写，保持原值
@@ -170,8 +164,8 @@ module top (
     end
 
     // ID/EX
-    always @(posedge clk or posedge rst) begin
-        if (rst||stall||ex_pc_src) begin//如果复位或阻塞或flush，ID/EX 寄存器都清零（NOP）    
+    always @(posedge clk or posedge reset) begin
+        if (reset||stall||ex_pc_src) begin//如果复位或阻塞或flush，ID/EX 寄存器都清零（NOP）    
             ID_EX_pc         <= 0;
             ID_EX_rdata1     <= 0;
             ID_EX_rdata2     <= 0;
@@ -213,8 +207,8 @@ module top (
     end
 
     // EX/MEM
-    always @(posedge clk or posedge rst) begin
-        if (rst) begin
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
             EX_MEM_alu_result <= 0;
             EX_MEM_rdata2     <= 0;
             EX_MEM_rd         <= 0;
@@ -238,8 +232,8 @@ module top (
     end
 
     // MEM/WB
-    always @(posedge clk or posedge rst) begin
-        if (rst) begin
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
             MEM_WB_alu_result <= 0;
             MEM_WB_mem_rdata  <= 0;
             MEM_WB_rd         <= 0;
@@ -257,6 +251,13 @@ module top (
             MEM_WB_jump       <= EX_MEM_jump;
         end
     end
+    assign PC_out   = pc;
+    assign Addr_out = EX_MEM_alu_result;
+    assign Data_out = EX_MEM_rdata2;
+    assign mem_w    = EX_MEM_mem_write;
+    assign CPU_MIO  = 0;
+    assign inst = inst_in;
+    assign mem_rdata = Data_in;
     // 前递逻辑
     assign fwd_a = (forwardA == 2'b10) ? EX_MEM_alu_result :
                (forwardA == 2'b01) ? wb_data            :
