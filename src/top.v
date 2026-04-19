@@ -27,8 +27,10 @@ module top (
     //前递信号
     wire [1:0] forwardA, forwardB;
 
-    //转发
+    //转发mux
     wire [31:0] fwd_a, fwd_b;
+    //阻塞信号
+    wire stall;
     //流水线寄存器
     // IF/ID
     reg [31:0] IF_ID_pc;
@@ -70,7 +72,7 @@ module top (
     // IF级
     pc_reg u_pc (
         .clk(clk), .rst(rst),
-        .stall(1'b0),
+        .stall(stall),
         .flush(ex_pc_src),
         .flush_addr(ex_branch_target),
         .pc(pc)
@@ -143,6 +145,16 @@ module top (
     .forwardA       (forwardA),
     .forwardB       (forwardB)
     );
+    hazard_detection u_hzd (
+    .id_ex_mem_read(ID_EX_mem_read),
+    .id_ex_rd      (ID_EX_rd),
+    .if_id_rs1     (IF_ID_inst[19:15]),
+    .if_id_rs2     (IF_ID_inst[24:20]),
+    .stall         (stall)
+    );
+
+
+
     //流水线寄存器锁存逻辑
 
     // IF/ID
@@ -150,6 +162,7 @@ module top (
         if (rst) begin
             IF_ID_pc   <= 0;
             IF_ID_inst <= 0;
+        end else if (stall) begin  //什么都不写，保持原值
         end else begin
             IF_ID_pc   <= pc;
             IF_ID_inst <= inst;
@@ -158,7 +171,7 @@ module top (
 
     // ID/EX
     always @(posedge clk or posedge rst) begin
-        if (rst) begin
+        if (rst||stall) begin//如果复位或阻塞，ID/EX 寄存器都清零（NOP）    
             ID_EX_pc         <= 0;
             ID_EX_rdata1     <= 0;
             ID_EX_rdata2     <= 0;
@@ -213,7 +226,7 @@ module top (
             EX_MEM_jump       <= 0;
         end else begin
             EX_MEM_alu_result <= alu_result;
-            EX_MEM_rdata2     <= ID_EX_rdata2;
+            EX_MEM_rdata2     <= fwd_b; //转发后的 rdata2 写入 EX/MEM 寄存器
             EX_MEM_rd         <= ID_EX_rd;
             EX_MEM_pc_plus4   <= ID_EX_pc + 4;
             EX_MEM_reg_write  <= ID_EX_reg_write;
