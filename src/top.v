@@ -23,6 +23,10 @@ module top (
     wire [31:0] branch_target;
     wire [31:0] pc_plus4;
 
+
+    wire negative,carry_out;
+    reg branch_taken; 
+
     //模块实例化
     pc_reg u_pc (
         .clk(clk), .rst(rst),
@@ -70,7 +74,10 @@ module top (
         .b(alu_b),
         .ctrl(alu_ctrl_out),
         .result(alu_result),
-        .zero(zero)
+        .zero(zero),
+        .negative(negative),
+        .carry_out(carry_out)
+
     );
     dmem u_dmem (
         .clk(clk),
@@ -83,9 +90,20 @@ module top (
     assign alu_a = (inst[6:0] == 7'b0110111) ? 32'b0:// lui
                (inst[6:0] == 7'b0010111)?pc:// auipc
                 rdata1;     // 其他指令
+    always @(*) begin
+    case (inst[14:12])  // funct3 区分 branch 类型
+        3'b000: branch_taken = zero;              // beq
+        3'b001: branch_taken = ~zero;             // bne
+        3'b100: branch_taken = negative;          // blt  (有符号)
+        3'b101: branch_taken = ~negative;         // bge  (有符号)
+        3'b110: branch_taken = carry_out;         // bltu (无符号)
+        3'b111: branch_taken = ~carry_out;        // bgeu (无符号)
+        default: branch_taken = 0;
+    endcase
+end
     assign alu_b=alu_src?imm:rdata2;
     assign branch_target=pc+imm;
-    assign pc_src=jump|(branch&zero);
+    assign pc_src=jump | (branch & branch_taken);
     assign pc_plus4 = pc + 4;
     assign wb_data = jump ? pc_plus4:
                  mem_to_reg ? mem_rdata:
