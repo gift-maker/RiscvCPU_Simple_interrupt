@@ -24,6 +24,11 @@ module top (
     wire        ex_pc_src;
     reg         branch_taken;
 
+    //前递信号
+    wire [1:0] forwardA, forwardB;
+
+    //转发
+    wire [31:0] fwd_a, fwd_b;
     //流水线寄存器
     // IF/ID
     reg [31:0] IF_ID_pc;
@@ -127,7 +132,17 @@ module top (
         .mem_read(EX_MEM_mem_read),
         .mem_write(EX_MEM_mem_write)
     );
-
+    // 前递单元实例化
+    forwarding_unit u_fwd (
+    .id_ex_rs1      (ID_EX_rs1),
+    .id_ex_rs2      (ID_EX_rs2),
+    .ex_mem_rd      (EX_MEM_rd),
+    .ex_mem_reg_write(EX_MEM_reg_write),
+    .mem_wb_rd      (MEM_WB_rd),
+    .mem_wb_reg_write(MEM_WB_reg_write),
+    .forwardA       (forwardA),
+    .forwardB       (forwardB)
+    );
     //流水线寄存器锁存逻辑
 
     // IF/ID
@@ -229,14 +244,20 @@ module top (
             MEM_WB_jump       <= EX_MEM_jump;
         end
     end
+    // 前递逻辑
+    assign fwd_a = (forwardA == 2'b10) ? EX_MEM_alu_result :
+               (forwardA == 2'b01) ? wb_data            :
+                                     ID_EX_rdata1;
 
+    assign fwd_b = (forwardB == 2'b10) ? EX_MEM_alu_result :
+               (forwardB == 2'b01) ? wb_data            :
+                                     ID_EX_rdata2;
     //EX 级组合逻辑
 
-    assign ex_alu_a = (ID_EX_inst_op == 7'b0110111) ? 32'b0    :  // lui
-                      (ID_EX_inst_op == 7'b0010111) ? ID_EX_pc :  // auipc
-                                                       ID_EX_rdata1;
-    assign ex_alu_b = ID_EX_alu_src ? ID_EX_imm : ID_EX_rdata2;
-
+    assign ex_alu_a = (ID_EX_inst_op == 7'b0110111) ? 32'b0    :
+                  (ID_EX_inst_op == 7'b0010111) ? ID_EX_pc :
+                                                   fwd_a;
+    assign ex_alu_b = ID_EX_alu_src ? ID_EX_imm : fwd_b;
     assign ex_branch_target = ID_EX_pc + ID_EX_imm;
     assign ex_pc_src        = ID_EX_jump | (ID_EX_branch & branch_taken);
 
