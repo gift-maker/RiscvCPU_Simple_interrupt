@@ -2,37 +2,72 @@ module top (
     input clk,
     input rst
 );
-    //信号声明 
-    wire [31:0] pc, pc_next;
+    wire [31:0] pc;
     wire [31:0] inst;
     wire [31:0] rdata1, rdata2;
     wire [31:0] imm;
-    wire [31:0] alu_a, alu_b, alu_result;
+    wire [31:0] alu_result;
     wire [31:0] mem_rdata;
     wire [31:0] wb_data;
-    wire        zero;
+    wire        zero, negative, carry_out;
     wire [3:0]  alu_ctrl_out;
+    wire [31:0] pc_plus4;
 
-    // 控制信号
+    // 控制信号（ID级）
     wire reg_write, mem_read, mem_write;
     wire mem_to_reg, alu_src, branch, jump;
     wire [1:0] alu_op;
 
-    // 分支/跳转
-    wire        pc_src;        // 1=跳转, 0=PC+4
-    wire [31:0] branch_target;
-    wire [31:0] pc_plus4;
+    // EX级信号
+    wire [31:0] ex_alu_a, ex_alu_b;
+    wire [31:0] ex_branch_target;
+    wire        ex_pc_src;
+    reg         branch_taken;
 
+    //流水线寄存器
+    // IF/ID
+    reg [31:0] IF_ID_pc;
+    reg [31:0] IF_ID_inst;
 
-    wire negative,carry_out;
-    reg branch_taken; 
+    // ID/EX
+    reg [31:0] ID_EX_pc;
+    reg [31:0] ID_EX_rdata1;
+    reg [31:0] ID_EX_rdata2;
+    reg [31:0] ID_EX_imm;
+    reg [4:0]  ID_EX_rs1, ID_EX_rs2, ID_EX_rd;
+    reg        ID_EX_reg_write, ID_EX_mem_read;
+    reg        ID_EX_mem_write, ID_EX_mem_to_reg;
+    reg        ID_EX_alu_src, ID_EX_branch, ID_EX_jump;
+    reg [1:0]  ID_EX_alu_op;
+    reg [2:0]  ID_EX_funct3;
+    reg        ID_EX_funct7_5;
+    reg [6:0]  ID_EX_inst_op;
+
+    // EX/MEM
+    reg [31:0] EX_MEM_alu_result;
+    reg [31:0] EX_MEM_rdata2;
+    reg [4:0]  EX_MEM_rd;
+    reg [31:0] EX_MEM_pc_plus4;
+    reg        EX_MEM_reg_write, EX_MEM_mem_read;
+    reg        EX_MEM_mem_write, EX_MEM_mem_to_reg;
+    reg        EX_MEM_jump;
+
+    // MEM/WB
+    reg [31:0] MEM_WB_alu_result;
+    reg [31:0] MEM_WB_mem_rdata;
+    reg [4:0]  MEM_WB_rd;
+    reg [31:0] MEM_WB_pc_plus4;
+    reg        MEM_WB_reg_write, MEM_WB_mem_to_reg;
+    reg        MEM_WB_jump;
 
     //模块实例化
+
+    // IF级
     pc_reg u_pc (
         .clk(clk), .rst(rst),
-        .stall(1'b0),          // 单周期暂时接0
-        .flush(pc_src),
-        .flush_addr(branch_target),
+        .stall(1'b0),
+        .flush(ex_pc_src),
+        .flush_addr(ex_branch_target),
         .pc(pc)
     );
 
@@ -41,8 +76,9 @@ module top (
         .inst(inst)
     );
 
+    // ID级：读 IF_ID 寄存器
     ctrl u_ctrl (
-        .opcode(inst[6:0]),
+        .opcode(IF_ID_inst[6:0]),
         .reg_write(reg_write), .mem_read(mem_read),
         .mem_write(mem_write), .mem_to_reg(mem_to_reg),
         .alu_src(alu_src),     .alu_op(alu_op),
@@ -51,62 +87,175 @@ module top (
 
     regfile u_regfile (
         .clk(clk),
-        .we(reg_write),
-        .rs1(inst[19:15]), .rs2(inst[24:20]),
-        .rd(inst[11:7]),
+        .we(MEM_WB_reg_write),          // 写口：MEM/WB级
+        .rs1(IF_ID_inst[19:15]),        // 读口：ID级
+        .rs2(IF_ID_inst[24:20]),
+        .rd(MEM_WB_rd),
         .wdata(wb_data),
         .rdata1(rdata1), .rdata2(rdata2)
     );
 
     imm_gen u_imm_gen (
-        .inst(inst),
+        .inst(IF_ID_inst),
         .imm(imm)
     );
 
+    // EX级：读 ID_EX 寄存器
     alu_ctrl u_alu_ctrl (
-        .aluop(alu_op),
-        .funct3(inst[14:12]),
-        .funct7_5(inst[30]),
+        .aluop(ID_EX_alu_op),
+        .funct3(ID_EX_funct3),
+        .funct7_5(ID_EX_funct7_5),
         .alu_ctrl_out(alu_ctrl_out)
     );
+
     alu u_alu (
-        .a(alu_a),
-        .b(alu_b),
+        .a(ex_alu_a),
+        .b(ex_alu_b),
         .ctrl(alu_ctrl_out),
         .result(alu_result),
         .zero(zero),
         .negative(negative),
         .carry_out(carry_out)
-
     );
+
+    // MEM级：读 EX_MEM 寄存器
     dmem u_dmem (
         .clk(clk),
-        .addr(alu_result),
-        .wdata(rdata2),
+        .addr(EX_MEM_alu_result),
+        .wdata(EX_MEM_rdata2),
         .rdata(mem_rdata),
-        .mem_read(mem_read),
-        .mem_write(mem_write)
+        .mem_read(EX_MEM_mem_read),
+        .mem_write(EX_MEM_mem_write)
     );
-    assign alu_a = (inst[6:0] == 7'b0110111) ? 32'b0:// lui
-               (inst[6:0] == 7'b0010111)?pc:// auipc
-                rdata1;     // 其他指令
-    always @(*) begin
-    case (inst[14:12])  // funct3 区分 branch 类型
-        3'b000: branch_taken = zero;              // beq
-        3'b001: branch_taken = ~zero;             // bne
-        3'b100: branch_taken = negative;          // blt  (有符号)
-        3'b101: branch_taken = ~negative;         // bge  (有符号)
-        3'b110: branch_taken = carry_out;         // bltu (无符号)
-        3'b111: branch_taken = ~carry_out;        // bgeu (无符号)
-        default: branch_taken = 0;
-    endcase
-end
-    assign alu_b=alu_src?imm:rdata2;
-    assign branch_target=pc+imm;
-    assign pc_src=jump | (branch & branch_taken);
-    assign pc_plus4 = pc + 4;
-    assign wb_data = jump ? pc_plus4:
-                 mem_to_reg ? mem_rdata:
-                              alu_result;
 
-endmodule   
+    //流水线寄存器锁存逻辑
+
+    // IF/ID
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            IF_ID_pc   <= 0;
+            IF_ID_inst <= 0;
+        end else begin
+            IF_ID_pc   <= pc;
+            IF_ID_inst <= inst;
+        end
+    end
+
+    // ID/EX
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            ID_EX_pc         <= 0;
+            ID_EX_rdata1     <= 0;
+            ID_EX_rdata2     <= 0;
+            ID_EX_imm        <= 0;
+            ID_EX_rs1        <= 0;
+            ID_EX_rs2        <= 0;
+            ID_EX_rd         <= 0;
+            ID_EX_reg_write  <= 0;
+            ID_EX_mem_read   <= 0;
+            ID_EX_mem_write  <= 0;
+            ID_EX_mem_to_reg <= 0;
+            ID_EX_alu_src    <= 0;
+            ID_EX_branch     <= 0;
+            ID_EX_jump       <= 0;
+            ID_EX_alu_op     <= 0;
+            ID_EX_funct3     <= 0;
+            ID_EX_funct7_5   <= 0;
+            ID_EX_inst_op    <= 0;
+        end else begin
+            ID_EX_pc         <= IF_ID_pc;
+            ID_EX_rdata1     <= rdata1;
+            ID_EX_rdata2     <= rdata2;
+            ID_EX_imm        <= imm;
+            ID_EX_rs1        <= IF_ID_inst[19:15];
+            ID_EX_rs2        <= IF_ID_inst[24:20];
+            ID_EX_rd         <= IF_ID_inst[11:7];
+            ID_EX_reg_write  <= reg_write;
+            ID_EX_mem_read   <= mem_read;
+            ID_EX_mem_write  <= mem_write;
+            ID_EX_mem_to_reg <= mem_to_reg;
+            ID_EX_alu_src    <= alu_src;
+            ID_EX_branch     <= branch;
+            ID_EX_jump       <= jump;
+            ID_EX_alu_op     <= alu_op;
+            ID_EX_funct3     <= IF_ID_inst[14:12];
+            ID_EX_funct7_5   <= IF_ID_inst[30];
+            ID_EX_inst_op    <= IF_ID_inst[6:0];
+        end
+    end
+
+    // EX/MEM
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            EX_MEM_alu_result <= 0;
+            EX_MEM_rdata2     <= 0;
+            EX_MEM_rd         <= 0;
+            EX_MEM_pc_plus4   <= 0;
+            EX_MEM_reg_write  <= 0;
+            EX_MEM_mem_read   <= 0;
+            EX_MEM_mem_write  <= 0;
+            EX_MEM_mem_to_reg <= 0;
+            EX_MEM_jump       <= 0;
+        end else begin
+            EX_MEM_alu_result <= alu_result;
+            EX_MEM_rdata2     <= ID_EX_rdata2;
+            EX_MEM_rd         <= ID_EX_rd;
+            EX_MEM_pc_plus4   <= ID_EX_pc + 4;
+            EX_MEM_reg_write  <= ID_EX_reg_write;
+            EX_MEM_mem_read   <= ID_EX_mem_read;
+            EX_MEM_mem_write  <= ID_EX_mem_write;
+            EX_MEM_mem_to_reg <= ID_EX_mem_to_reg;
+            EX_MEM_jump       <= ID_EX_jump;
+        end
+    end
+
+    // MEM/WB
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            MEM_WB_alu_result <= 0;
+            MEM_WB_mem_rdata  <= 0;
+            MEM_WB_rd         <= 0;
+            MEM_WB_pc_plus4   <= 0;
+            MEM_WB_reg_write  <= 0;
+            MEM_WB_mem_to_reg <= 0;
+            MEM_WB_jump       <= 0;
+        end else begin
+            MEM_WB_alu_result <= EX_MEM_alu_result;
+            MEM_WB_mem_rdata  <= mem_rdata;         // 直接来自 dmem 输出
+            MEM_WB_rd         <= EX_MEM_rd;
+            MEM_WB_pc_plus4   <= EX_MEM_pc_plus4;
+            MEM_WB_reg_write  <= EX_MEM_reg_write;
+            MEM_WB_mem_to_reg <= EX_MEM_mem_to_reg;
+            MEM_WB_jump       <= EX_MEM_jump;
+        end
+    end
+
+    //EX 级组合逻辑
+
+    assign ex_alu_a = (ID_EX_inst_op == 7'b0110111) ? 32'b0    :  // lui
+                      (ID_EX_inst_op == 7'b0010111) ? ID_EX_pc :  // auipc
+                                                       ID_EX_rdata1;
+    assign ex_alu_b = ID_EX_alu_src ? ID_EX_imm : ID_EX_rdata2;
+
+    assign ex_branch_target = ID_EX_pc + ID_EX_imm;
+    assign ex_pc_src        = ID_EX_jump | (ID_EX_branch & branch_taken);
+
+    always @(*) begin
+        case (ID_EX_funct3)
+            3'b000: branch_taken = zero;
+            3'b001: branch_taken = ~zero;
+            3'b100: branch_taken = negative;
+            3'b101: branch_taken = ~negative;
+            3'b110: branch_taken = carry_out;
+            3'b111: branch_taken = ~carry_out;
+            default: branch_taken = 0;
+        endcase
+    end
+
+    //WB 级组合逻辑
+    assign pc_plus4 = pc + 4;
+    assign wb_data  = MEM_WB_jump       ? MEM_WB_pc_plus4  :
+                      MEM_WB_mem_to_reg ? MEM_WB_mem_rdata :
+                                          MEM_WB_alu_result;
+
+endmodule
