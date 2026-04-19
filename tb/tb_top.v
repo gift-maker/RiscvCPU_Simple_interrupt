@@ -1,0 +1,24 @@
+`timescale 1ns/1ps
+module tb_top;
+    reg clk, rst;
+
+    top u_top(.clk(clk), .rst(rst));
+
+    // 时钟：10ns 周期
+    initial clk = 0;
+    always #5 clk = ~clk;
+
+    initial begin
+        $dumpfile("sim/wave.vcd");
+        $dumpvars(0, tb_top);
+        rst = 1;
+        #12 rst = 0;
+        #200;
+        // 检查寄存器值
+        $display("x1 = %0d (expect 5)", u_top.u_regfile.regs[1]);
+        $display("x2 = %0d (expect 3)", u_top.u_regfile.regs[2]);
+        $display("x3 = %0d (expect 8)", u_top.u_regfile.regs[3]);
+        $display("mem[0] = %0d (expect 8)", u_top.u_dmem.mem[0]);
+        $finish;
+    end
+endmodule
