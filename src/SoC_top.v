@@ -1,11 +1,11 @@
 module SoC_top(
-    input         clk,        // 100MHz 板载时钟
-    input         rst,        // BTN3 复位
-    input  [3:0]  BTN,        // 4个按钮
-    input  [7:0]  SW,         // 8个拨码开关
-    output [7:0]  seg_an,     // 数码管位选
-    output [7:0]  seg_sout,   // 数码管段选
-    output [15:0] led         // LED
+    input         clk,
+    input         rstn,          
+    input  [4:0]  btn_i,          
+    input  [15:0] sw_i,            
+    output [7:0]  disp_an_o,       
+    output [7:0]  disp_seg_o,     
+    output [15:0] led_o            
 );
 // CPU ↔ 总线
     wire        mem_w;
@@ -35,7 +35,7 @@ module SoC_top(
     wire        blink_out;
     // 1. SCPU
     SCPU u_cpu(
-        .clk(clk), .reset(rst),
+        .clk(clk), .reset(rstn),
         .MIO_ready(1'b1),
         .inst_in(inst_in),
         .Data_in(Data_in),
@@ -54,8 +54,8 @@ module SoC_top(
 
     // 3. MIO_BUS
     MIO_BUS u_mio(
-        .clk(clk), .rst(rst),
-        .BTN(BTN), .SW(SW),
+        .clk(clk), .rst(rstn),
+        .BTN(btn_i[3:0]), .SW(sw_i[7:0]),
         .mem_w(mem_w),
         .Cpu_data2bus(Data_out),
         .addr_bus(Addr_out),
@@ -80,30 +80,30 @@ module SoC_top(
 
     // 5. SPIO
     SPIO u_spio(
-        .clk(clk), .rst(rst),
+        .clk(clk), .rst(rstn),
         .EN(GPIOf_w),
         .P_Data(Peripheral_in),
         .counter_set(counter_set),
         .LED_out(led_out),
-        .led(led),
+        .led(led_o),
         .GPIOf0()
     );
 
     // 6. SSeg7
     SSeg7 u_sseg7(
-        .clk(clk), .rst(rst),
+        .clk(clk), .rst(rstn),
         .SW0(1'b0), .flash(1'b0),
         .Hexs(disp_num),
         .point(point_out),
         .LES({8{blink_out}}),
-        .seg_an(seg_an),
-        .seg_sout(seg_sout)
+        .seg_an(disp_an_o),
+        .seg_sout(disp_seg_o)
     );
 
     // 7. Counter_x
     Counter_x u_counter(
         .clk(clk),
-        .rst(rst),
+        .rst(rstn),
         .clk0(clk),
         .clk1(clk),
         .clk2(clk),
@@ -113,17 +113,17 @@ module SoC_top(
         .counter0_OUT(counter0_OUT),
         .counter1_OUT(counter1_OUT),
         .counter2_OUT(counter2_OUT),
-        .counter_out(disp_num)
+        .counter_out(counter_out)
     );
 
     // 8. Multi_8CH32
     Multi_8CH32 u_multi(
         .clk(clk),
-        .rst(rst),
+        .rst(rstn),
         .EN(1'b1),
         .point_in(8'b0),
         .LES(8'b0),
-        .Test(SW[7:5]),
+        .Test(sw_i[7:5]),
         .data0(PC_out),
         .data1(Addr_out),
         .data2(Data_out),
