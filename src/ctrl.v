@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module ctrl (
     input  [6:0] opcode,
     output reg       reg_write,

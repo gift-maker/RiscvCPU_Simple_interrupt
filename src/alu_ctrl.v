@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module alu_ctrl (
     input  [1:0]  aluop,
     input  [2:0]  funct3,

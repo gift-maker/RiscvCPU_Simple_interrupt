@@ -1,6 +1,9 @@
+`timescale 1ns/1ps
+
 module SPIO(
     input         clk,
     input         rst,
+    input         en,
     input         EN,
     input  [31:0] P_Data,
     output reg [1:0]  counter_set,
@@ -18,11 +21,13 @@ always @(posedge clk) begin
         led <= 16'b0;
         counter_set <= 2'b0;
         GPIOf0 <= 14'b0;
-    end else if (EN) begin
-        LED_out <= P_Data[15:0];
-        led <= P_Data[15:0];
-        counter_set <= 2'b0; // 暂时不使用计数器，保持为0
-        GPIOf0 <= 14'b0; // 暂时不使用GPIO，保持为0
+    end else if (en) begin
+        if (EN) begin
+            LED_out <= P_Data[15:0];
+            led <= P_Data[15:0];
+            counter_set <= 2'b0; // 暂时不使用计数器，保持为0
+            GPIOf0 <= 14'b0; // 暂时不使用GPIO，保持为0
+        end
     end
 end
 endmodule

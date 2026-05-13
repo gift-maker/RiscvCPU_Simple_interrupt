@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module hazard_detection (
     input        id_ex_mem_read,
     input  [4:0] id_ex_rd,

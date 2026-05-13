@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module MIO_BUS(
     input         clk,
     input         rst,
@@ -30,17 +32,17 @@ module MIO_BUS(
 // ram_addr        = addr_bus[9:0]
 
 // Cpu_data4bus：用三目运算符按地址选择返回值
-assign data_ram_we     = mem_w && (addr_bus[31:10] == 22'b0);
-assign GPIOf0000000_w  = mem_w && (addr_bus == 32'h4000_0000);
-assign GPIOe0000000_we = mem_w && (addr_bus == 32'h4000_0010);
-assign counter_we      = mem_w && (addr_bus == 32'h4000_0020); 
 assign Peripheral_in = Cpu_data2bus;    
 assign ram_data_in = Cpu_data2bus;
 assign ram_addr = addr_bus[9:0];
-assign Cpu_data4bus = (addr_bus[31:10] == 22'b0) ? ram_data_out : 
-                       (addr_bus == 32'h4000_0000) ? {24'b0, SW} : 
-                       (addr_bus == 32'h4000_0010) ? {16'b0, led_out} : 
-                       (addr_bus == 32'h4000_0020) ? {29'b0, counter2_out, counter1_out, counter0_out} : 
-                       32'b0; // 默认返回0
+assign data_ram_we     = mem_w && (addr_bus[31:16] == 16'b0);
+assign GPIOf0000000_w  = mem_w && (addr_bus == 32'hE0000000); // LED
+assign GPIOe0000000_we = mem_w && (addr_bus == 32'hE0000010); // 数码管
+assign counter_we      = mem_w && (addr_bus == 32'hE0000020); // 计数器
+
+assign Cpu_data4bus = (addr_bus[31:16] == 16'b0)     ? ram_data_out      :
+                      (addr_bus == 32'hE0000000)      ? {16'b0, led_out}  :
+                      (addr_bus == 32'hE0000020)      ? counter_out       :
+                      32'b0;
 endmodule
 

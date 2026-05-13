@@ -1,3 +1,7 @@
+`timescale 1ns/1ps
+
+`timescale 1ns/1ps
+
 module SSeg7(
     input         clk,
     input         rst,
@@ -9,76 +13,82 @@ module SSeg7(
     output [7:0]  seg_an,     // 位选
     output reg [7:0] seg_sout // 段选
 );
-// 用计数器轮流选通8个数码管（seg_an）
-// 每次选通时，从 Hexs 里取对应的4位十六进制数
-// 把4位数转成7段编码输出到 seg_sout
-reg [19:0] div_cnt;      // 分频计数器
-reg [2:0]  scan_cnt;     // 扫描计数器 0~7
-reg [3:0]  hex_digit;    // 当前要显示的4位数
+reg [14:0] cnt;
+reg        cnt14_prev;
+reg [2:0]  scan_cnt;
+reg [31:0] Hexs_latch;
+reg [3:0]  hex_digit;
 
-// 分频
+// 主时钟计数器，只把 cnt[14] 当作扫描节拍参考，不直接当时钟
 always @(posedge clk or posedge rst) begin
-    if (rst) div_cnt <= 0;
-    else     div_cnt <= div_cnt + 1;
+    if (rst)
+        cnt <= 0;
+    else
+        cnt <= cnt + 1'b1;
 end
 
-// 扫描计数
 always @(posedge clk or posedge rst) begin
-    if (rst) scan_cnt <= 0;
-    else if (div_cnt == 0) scan_cnt <= scan_cnt + 1;
+    if (rst)
+        cnt14_prev <= 1'b0;
+    else
+        cnt14_prev <= cnt[14];
 end
 
-// 位选：低电平有效
-assign seg_an = ~(8'b1 << scan_cnt);
-// hex_digit 的取值逻辑（根据 scan_cnt 从 Hexs 里取对应4位）
-// 七段译码的 always @(*) case 块（0~F 对应的段码）
-// 0 → 8'b1100_0000
-// 1 → 8'b1111_1001
-// 2 → 8'b1010_0100
-// 3 → 8'b1011_0000
-// 4 → 8'b1001_1001
-// 5 → 8'b1001_0010
-// 6 → 8'b1000_0010
-// 7 → 8'b1111_1000
-// 8 → 8'b1000_0000
-// 9 → 8'b1001_0000
-// A → 8'b1000_1000
-// B → 8'b1000_0011
-// C → 8'b1100_0110
-// D → 8'b1010_0001
-// E → 8'b1000_0110
-// F → 8'b1000_1110
+always @(posedge clk or posedge rst) begin
+    if (rst) begin
+        scan_cnt   <= 3'd0;
+        Hexs_latch <= 32'd0;
+    end else if (cnt[14] && !cnt14_prev) begin
+        if (scan_cnt == 3'd7) begin
+            scan_cnt   <= 3'd0;
+            Hexs_latch <= Hexs;
+        end else begin
+            scan_cnt <= scan_cnt + 1'b1;
+        end
+    end
+end
+
+// 位选：低电平有效，顺序与常见 8 位数码管板级连接一致
+assign seg_an = (scan_cnt == 3'd7) ? 8'b01111111 :
+                (scan_cnt == 3'd6) ? 8'b10111111 :
+                (scan_cnt == 3'd5) ? 8'b11011111 :
+                (scan_cnt == 3'd4) ? 8'b11101111 :
+                (scan_cnt == 3'd3) ? 8'b11110111 :
+                (scan_cnt == 3'd2) ? 8'b11111011 :
+                (scan_cnt == 3'd1) ? 8'b11111101 :
+                                     8'b11111110;
+
 always @(*) begin
     case (scan_cnt)
-        3'b000: hex_digit = Hexs[3:0];
-        3'b001: hex_digit = Hexs[7:4];
-        3'b010: hex_digit = Hexs[11:8];
-        3'b011: hex_digit = Hexs[15:12];
-        3'b100: hex_digit = Hexs[19:16];
-        3'b101: hex_digit = Hexs[23:20];
-        3'b110: hex_digit = Hexs[27:24];
-        3'b111: hex_digit = Hexs[31:28];
-        default: hex_digit = 4'b0;// 默认显示0
+        3'd0: hex_digit = Hexs_latch[3:0];
+        3'd1: hex_digit = Hexs_latch[7:4];
+        3'd2: hex_digit = Hexs_latch[11:8];
+        3'd3: hex_digit = Hexs_latch[15:12];
+        3'd4: hex_digit = Hexs_latch[19:16];
+        3'd5: hex_digit = Hexs_latch[23:20];
+        3'd6: hex_digit = Hexs_latch[27:24];
+        3'd7: hex_digit = Hexs_latch[31:28];
+        default: hex_digit = 4'b0;
     endcase
 
     case (hex_digit)
-        4'h0: seg_sout = 8'b1100_0000;
-        4'h1: seg_sout = 8'b1111_1001;
-        4'h2: seg_sout = 8'b1010_0100;
-        4'h3: seg_sout = 8'b1011_0000;
-        4'h4: seg_sout = 8'b1001_1001;
-        4'h5: seg_sout = 8'b1001_0010;
-        4'h6: seg_sout = 8'b1000_0010;
-        4'h7: seg_sout = 8'b1111_1000;
-        4'h8: seg_sout = 8'b1000_0000;
-        4'h9: seg_sout = 8'b1001_0000;
-        4'hA: seg_sout = 8'b1000_1000;
-        4'hB: seg_sout = 8'b1000_0011;
-        4'hC: seg_sout = 8'b1100_0110;
-        4'hD: seg_sout = 8'b1010_0001;
-        4'hE: seg_sout = 8'b1000_0110;
-        4'hF: seg_sout = 8'b1000_1110;
-        default: seg_sout = 8'b1111_1111; // 全灭
+        4'h0: seg_sout = 8'hC0;
+        4'h1: seg_sout = 8'hF9;
+        4'h2: seg_sout = 8'hA4;
+        4'h3: seg_sout = 8'hB0;
+        4'h4: seg_sout = 8'h99;
+        4'h5: seg_sout = 8'h92;
+        4'h6: seg_sout = 8'h82;
+        4'h7: seg_sout = 8'hF8;
+        4'h8: seg_sout = 8'h80;
+        4'h9: seg_sout = 8'h90;
+        4'hA: seg_sout = 8'h88;
+        4'hB: seg_sout = 8'h83;
+        4'hC: seg_sout = 8'hC6;
+        4'hD: seg_sout = 8'hA1;
+        4'hE: seg_sout = 8'h86;
+        4'hF: seg_sout = 8'h8E;
+        default: seg_sout = 8'hFF;
     endcase
 end
 endmodule

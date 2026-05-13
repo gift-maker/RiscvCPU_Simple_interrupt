@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module forwarding_unit (
     input  [4:0] id_ex_rs1,
     input  [4:0] id_ex_rs2,

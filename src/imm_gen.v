@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module imm_gen (
     input  [31:0] inst,
     output reg [31:0] imm
@@ -8,7 +10,6 @@ module imm_gen (
             7'b0000011,  // I: lw
             7'b1100111:  // I: jalr
                 imm = {{20{inst[31]}}, inst[31:20]};
-//你来补全剩下的 S / B / U / J 四种，写好贴给我
             7'b0100011:  // S: sw
                 imm = {{20{inst[31]}}, inst[31:25], inst[11:7]};
             7'b1100011:  // B: beq bne blt bge bltu bgeu

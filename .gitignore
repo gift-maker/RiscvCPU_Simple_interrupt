@@ -1,3 +1,24 @@
 sim/*.vvp
 sim/*.vcd
 *.o
+
+# Vivado generated and simulation outputs
+.tmp_testac_run/
+riscvproject.cache/
+riscvproject.gen/
+riscvproject.hw/
+riscvproject.ip_user_files/
+riscvproject.runs/
+riscvproject.sim/
+riscvproject.srcs/utils_1/
+xsim.dir/
+*.jou
+*.log
+*.pb
+*.wdb
+*.str
+dfx_runtime.txt
+sim/*.f
+
+# Local environments
+.venv/

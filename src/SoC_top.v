@@ -1,3 +1,5 @@
+`timescale 1ns/1ps
+
 module SoC_top(
     input         clk,
     input         rstn,          
@@ -9,7 +11,14 @@ module SoC_top(
 );
 // CPU ↔ 总线
     wire        mem_w;
+    wire [2:0]  mem_funct3;
     wire [31:0] PC_out, Addr_out, Data_out, Data_in;
+    wire        CPU_MIO;
+    wire        MIO_ready;
+    wire [31:0] cpu_dbg_reg_data;
+    wire [31:0] cpu_dbg_alu_a;
+    wire [31:0] cpu_dbg_alu_b;
+    wire [31:0] cpu_dbg_alu_out;
     wire [31:0] inst_in;
 
     // 总线 ↔ DMEM
@@ -33,28 +42,95 @@ module SoC_top(
     wire [31:0] disp_num;
     wire [7:0]  point_out;
     wire        blink_out;
+    wire rst;
+    reg  [25:0] clk_div_cnt;
+    reg         fast_bit_d;
+    reg         slow_bit_d;
+    wire        cpu_clk;
+    wire        cpu_step;
+    wire [2:0]  disp_mode;
+    assign rst = ~rstn;
+    assign disp_mode = sw_i[7:5];
+    assign MIO_ready = 1'b1;
+    assign cpu_clk = clk;
+
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            clk_div_cnt <= 26'd0;
+            fast_bit_d <= 1'b0;
+            slow_bit_d <= 1'b0;
+        end else begin
+            clk_div_cnt <= clk_div_cnt + 1'b1;
+            fast_bit_d <= clk_div_cnt[18];
+            slow_bit_d <= clk_div_cnt[23];
+        end
+    end
+
+    assign cpu_step = sw_i[15] ? (clk_div_cnt[18] & ~fast_bit_d) :
+                                (clk_div_cnt[23] & ~slow_bit_d);
+
+    Multi_8CH32 u_multi_8ch32(
+        .clk(clk),
+        .rst(rst),
+        .EN(1'b1),
+        .point_in(8'b0),
+        .LES(8'hff),
+        .Test(disp_mode),
+        .data0(PC_out),
+        .data1(cpu_dbg_reg_data),
+        .data2(cpu_dbg_alu_a),
+        .data3(cpu_dbg_alu_b),
+        .data4(cpu_dbg_alu_out),
+        .data5(Addr_out),
+        .data6(Data_out),
+        .data7(Data_in),
+        .point_out(point_out),
+        .blink_out(blink_out),
+        .disp_num(disp_num)
+    );
+
+    wire [3:0] ram_wea;
+    wire [3:0] ram_wea_pulse;
+    wire [31:0] ram_wdata;
+
+    assign ram_wea = (mem_w && (mem_funct3 == 3'b000)) ? (4'b0001 << Addr_out[1:0]) :
+                     (mem_w && (mem_funct3 == 3'b001)) ? (Addr_out[1] ? 4'b1100 : 4'b0011) :
+                     (mem_w && (mem_funct3 == 3'b010)) ? 4'b1111 :
+                     4'b0000;
+
+    assign ram_wdata = (mem_funct3 == 3'b000) ? ({24'b0, Data_out[7:0]} << (Addr_out[1:0] * 8)) :
+                       (mem_funct3 == 3'b001) ? ({16'b0, Data_out[15:0]} << (Addr_out[1] * 16)) :
+                                                Data_out;
+    assign ram_wea_pulse = cpu_step ? ram_wea : 4'b0000;
     // 1. SCPU
     SCPU u_cpu(
-        .clk(clk), .reset(rstn),
+        .clk(cpu_clk), .reset(rst),
+        .step_en(cpu_step),
         .MIO_ready(1'b1),
+        .dbg_reg_addr(sw_i[4:0]),
         .inst_in(inst_in),
         .Data_in(Data_in),
         .mem_w(mem_w),
+        .mem_funct3(mem_funct3),
         .PC_out(PC_out),
         .Addr_out(Addr_out),
         .Data_out(Data_out),
-        .CPU_MIO(),
+        .dbg_reg_data(cpu_dbg_reg_data),
+        .dbg_alu_a(cpu_dbg_alu_a),
+        .dbg_alu_b(cpu_dbg_alu_b),
+        .dbg_alu_out(cpu_dbg_alu_out),
+        .CPU_MIO(CPU_MIO),
         .INT(1'b0)
     );
 
-    // 2. IMEM（Vivado IP核，先用占位）
-    // imem_ip u_imem(
-    //     .a(PC_out[9:2]), .spo(inst_in)
-    // );
+    ROM_D u_imem(
+        .a(PC_out[11:2]),
+        .spo(inst_in)
+    );
 
     // 3. MIO_BUS
     MIO_BUS u_mio(
-        .clk(clk), .rst(rstn),
+        .clk(cpu_clk), .rst(rst),
         .BTN(btn_i[3:0]), .SW(sw_i[7:0]),
         .mem_w(mem_w),
         .Cpu_data2bus(Data_out),
@@ -75,12 +151,18 @@ module SoC_top(
         .Peripheral_in(Peripheral_in)
     );
 
-    // 4. DMEM（Vivado IP核，先占位）
-    // dmem_ip u_dmem( ... );
+    RAM_B u_dmem(
+        .clka(cpu_clk),
+        .wea(data_ram_we ? ram_wea_pulse : 4'b0000),
+        .addra(ram_addr[9:0]),
+        .dina(data_ram_we ? ram_wdata : ram_data_in),
+        .douta(ram_data_out)
+    );
 
     // 5. SPIO
     SPIO u_spio(
-        .clk(clk), .rst(rstn),
+        .clk(cpu_clk), .rst(rst),
+        .en(cpu_step),
         .EN(GPIOf_w),
         .P_Data(Peripheral_in),
         .counter_set(counter_set),
@@ -91,7 +173,7 @@ module SoC_top(
 
     // 6. SSeg7
     SSeg7 u_sseg7(
-        .clk(clk), .rst(rstn),
+        .clk(clk), .rst(rst),
         .SW0(1'b0), .flash(1'b0),
         .Hexs(disp_num),
         .point(point_out),
@@ -102,11 +184,12 @@ module SoC_top(
 
     // 7. Counter_x
     Counter_x u_counter(
-        .clk(clk),
-        .rst(rstn),
-        .clk0(clk),
-        .clk1(clk),
-        .clk2(clk),
+        .clk(cpu_clk),
+        .rst(rst),
+        .en(cpu_step),
+        .clk0(cpu_clk),
+        .clk1(cpu_clk),
+        .clk2(cpu_clk),
         .counter_we(counter_we),
         .counter_val(Peripheral_in),
         .counter_ch(counter_set),
@@ -114,26 +197,5 @@ module SoC_top(
         .counter1_OUT(counter1_OUT),
         .counter2_OUT(counter2_OUT),
         .counter_out(counter_out)
-    );
-
-    // 8. Multi_8CH32
-    Multi_8CH32 u_multi(
-        .clk(clk),
-        .rst(rstn),
-        .EN(1'b1),
-        .point_in(8'b0),
-        .LES(8'b0),
-        .Test(sw_i[7:5]),
-        .data0(PC_out),
-        .data1(Addr_out),
-        .data2(Data_out),
-        .data3(counter_out),
-        .data4(32'b0),
-        .data5(32'b0),
-        .data6(32'b0),
-        .data7(32'b0),
-        .point_out(point_out),
-        .blink_out(blink_out),
-        .disp_num(disp_num)
     );
 endmodule
