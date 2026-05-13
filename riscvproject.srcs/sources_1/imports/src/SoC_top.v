@@ -40,6 +40,7 @@ module SoC_top(
 
     // Multi_8CH32 ↔ SSeg7
     wire [31:0] disp_num;
+    wire [31:0] run_disp_num;
     wire [7:0]  point_out;
     wire        blink_out;
     wire rst;
@@ -49,10 +50,17 @@ module SoC_top(
     wire        cpu_clk;
     wire        cpu_step;
     wire [2:0]  disp_mode;
+    wire [1:0]  demo_mode;
+    wire [15:0] spio_led;
+    wire [15:0] running_led;
+    wire [31:0] mem_addr_disp;
+    wire [4:0]  dbg_reg_addr;
     assign rst = ~rstn;
     assign disp_mode = sw_i[7:5];
+    assign demo_mode = sw_i[4:3];
     assign MIO_ready = 1'b1;
     assign cpu_clk = clk;
+    assign dbg_reg_addr = (demo_mode == 2'b10) ? clk_div_cnt[25:21] : {2'b0, sw_i[2:0]};
 
     always @(posedge clk or posedge rst) begin
         if (rst) begin
@@ -66,8 +74,21 @@ module SoC_top(
         end
     end
 
-    assign cpu_step = sw_i[15] ? (clk_div_cnt[18] & ~fast_bit_d) :
+    assign cpu_step = sw_i[2] ? (clk_div_cnt[18] & ~fast_bit_d) :
                                 (clk_div_cnt[23] & ~slow_bit_d);
+
+    assign running_led = (demo_mode == 2'b00) ? (16'h0001 << clk_div_cnt[25:22]) :
+                         (demo_mode == 2'b01) ? (16'h0001 << clk_div_cnt[25:22]) :
+                         (demo_mode == 2'b10) ? (cpu_dbg_reg_data[15:0] + 16'd1) :
+                                                spio_led;
+
+    assign run_disp_num = (demo_mode == 2'b00) ? {16'hCAFE, running_led} :
+                          (demo_mode == 2'b01) ? {28'h0000000, clk_div_cnt[25:22]} :
+                          (demo_mode == 2'b10) ? (cpu_dbg_reg_data + 32'd1) :
+                                                 {16'h0000, spio_led};
+
+    assign mem_addr_disp = {22'd0, ram_addr};
+    assign led_o = (disp_mode == 3'b000) ? running_led : spio_led;
 
     Multi_8CH32 u_multi_8ch32(
         .clk(clk),
@@ -76,14 +97,14 @@ module SoC_top(
         .point_in(8'b0),
         .LES(8'hff),
         .Test(disp_mode),
-        .data0(PC_out),
-        .data1(cpu_dbg_reg_data),
-        .data2(cpu_dbg_alu_a),
-        .data3(cpu_dbg_alu_b),
-        .data4(cpu_dbg_alu_out),
-        .data5(Addr_out),
-        .data6(Data_out),
-        .data7(Data_in),
+        .data0(run_disp_num),
+        .data1(PC_out),
+        .data2(inst_in),
+        .data3(counter_out),
+        .data4(mem_addr_disp),
+        .data5(Data_out),
+        .data6(Data_in),
+        .data7(cpu_dbg_reg_data),
         .point_out(point_out),
         .blink_out(blink_out),
         .disp_num(disp_num)
@@ -107,7 +128,7 @@ module SoC_top(
         .clk(cpu_clk), .reset(rst),
         .step_en(cpu_step),
         .MIO_ready(1'b1),
-        .dbg_reg_addr(sw_i[4:0]),
+        .dbg_reg_addr(dbg_reg_addr),
         .inst_in(inst_in),
         .Data_in(Data_in),
         .mem_w(mem_w),
@@ -167,14 +188,14 @@ module SoC_top(
         .P_Data(Peripheral_in),
         .counter_set(counter_set),
         .LED_out(led_out),
-        .led(led_o),
+        .led(spio_led),
         .GPIOf0()
     );
 
     // 6. SSeg7
     SSeg7 u_sseg7(
         .clk(clk), .rst(rst),
-        .SW0(1'b0), .flash(1'b0),
+        .SW0(sw_i[0]), .flash(1'b0),
         .Hexs(disp_num),
         .point(point_out),
         .LES({8{blink_out}}),
