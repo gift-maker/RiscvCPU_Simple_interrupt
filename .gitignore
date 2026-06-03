@@ -1,9 +1,17 @@
 sim/*.vvp
 sim/*.vcd
+sim/*.log
+sim/*.hex
 *.o
+
+# RISC-V application build outputs
+app/*.elf
+app/*.dump
+app/*.bin
 
 # Vivado generated and simulation outputs
 .tmp_testac_run/
+report_render_check/
 riscvproject.cache/
 riscvproject.gen/
 riscvproject.hw/

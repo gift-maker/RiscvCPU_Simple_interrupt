@@ -3,448 +3,383 @@
 module SCPU(
     input         clk,
     input         reset,
-    input         step_en,
-    input         MIO_ready,
-    input  [4:0]  dbg_reg_addr, // 顶层选择要显示的寄存器号
-    input  [31:0] inst_in,      // 指令从外部ROM来
-    input  [31:0] Data_in,      // 数据从MIO_BUS来
-    output        mem_w,        // 写使能，送给MIO_BUS
-    output [2:0]  mem_funct3,   // 访存类型，给 SoC_top 生成字节写掩码
-    output [31:0] PC_out,       // 送给IMEM取指
-    output [31:0] Addr_out,     // 数据地址，送给MIO_BUS
-    output [31:0] Data_out,     // 写数据，送给MIO_BUS
-    output [31:0] dbg_reg_data,  // 寄存器调试读数据
-    output [31:0] dbg_alu_a,     // EX级 ALU A
-    output [31:0] dbg_alu_b,     // EX级 ALU B
-    output [31:0] dbg_alu_out,   // EX级 ALU 结果
-    output        CPU_MIO,      // 暂时不用，接0
-    input         INT           // 中断，暂时不用
+    input  [31:0] inst_in,
+    input  [31:0] Data_in,
+    input  [11:0] irq_pending,//中断向量
+
+    output        mem_w,
+    output [31:0] PC_out,
+    output [31:0] Addr_out,
+    output [31:0] Data_out,
+    output [2:0]  dm_ctrl
 );
-    wire [31:0] pc;
-    wire [31:0] inst;
-    wire [31:0] rdata1, rdata2;
-    wire [31:0] imm;
-    wire [31:0] alu_result;
-    wire [31:0] mem_rdata;
-    reg  [31:0] mem_rdata_q;
-    reg  [1:0]  load_phase;
-    reg  [31:0] load_data_buf;
-    reg  [31:0] load_rdata;
+
+    localparam WB_ALU = 2'b00;
+    localparam WB_MEM = 2'b01;
+    localparam WB_PC4 = 2'b10;
+    localparam WB_CSR = 2'b11;
+    // IF
+    reg [31:0] pc;
+    reg [31:0] if_id_pc;
+    reg [31:0] if_id_instr;
+//流水线寄存器
+    // ID/EX
+
+
+
+     //中断寄存器
+    reg [31:0] ex_mem_csr_rdata;
+    reg [31:0] mem_wb_csr_rdata;
+    reg [31:0] id_ex_pc;
+    reg [31:0] id_ex_rd1;
+    reg [31:0] id_ex_rd2;
+    reg [31:0] id_ex_imm;
+    reg [4:0]  id_ex_rs1;
+    reg [4:0]  id_ex_rs2;
+    reg [4:0]  id_ex_rd;
+    reg        id_ex_reg_write;
+    reg        id_ex_mem_read;
+    reg        id_ex_mem_write;
+    reg        id_ex_alu_src;
+    reg [1:0]  id_ex_alu_a_sel;
+    reg [3:0]  id_ex_alu_ctrl;
+    reg [1:0]  id_ex_wb_sel;
+    reg [2:0]  id_ex_branch_type;
+    reg [1:0]  id_ex_jump_type;
+    reg [2:0]  id_ex_dm_ctrl;
+
+    // EX/MEM
+    reg [31:0] ex_mem_alu_result;
+    reg [31:0] ex_mem_store_data;
+    reg [31:0] ex_mem_pc4;
+    reg [4:0]  ex_mem_rd;
+    reg        ex_mem_reg_write;
+    reg        ex_mem_mem_read;
+    reg        ex_mem_mem_write;
+    reg [1:0]  ex_mem_wb_sel;
+    reg [2:0]  ex_mem_dm_ctrl;
+
+    // MEM/WB
+    reg [31:0] mem_wb_alu_result;
+    reg [31:0] mem_wb_mem_data;
+    reg [31:0] mem_wb_pc4;
+    reg [4:0]  mem_wb_rd;
+    reg        mem_wb_reg_write;
+    reg [1:0]  mem_wb_wb_sel;
+
+    wire [31:0] next_pc;
+    wire        pc_write;
+    wire        if_id_write;
+    wire        if_id_flush;
+    wire        id_ex_flush;
+
+    assign PC_out = pc;
+    assign next_pc =
+     mret_taken ? mret_pc :
+     irq_taken  ? irq_pc  :
+     ex_jump_en ? ex_jump_target :
+                  pc + 32'd4;
+
+    always @(posedge clk or posedge reset) begin
+        if (reset) begin
+            pc <= 32'b0;
+            if_id_pc <= 32'b0;
+            if_id_instr <= 32'b0;
+        end else begin
+            if (pc_write||redirect)
+                pc <= next_pc;
+
+            if (if_id_flush) begin
+                if_id_pc <= 32'b0;
+                if_id_instr <= 32'b0;
+            end else if (if_id_write) begin
+                if_id_pc <= pc;
+                if_id_instr <= inst_in;
+            end
+        end
+    end
+
+    // ID
+    wire [4:0]  id_rs1;
+    wire [4:0]  id_rs2;
+    wire [4:0]  id_rd;
+    wire [31:0] id_imm;
+    wire        id_reg_write;
+    wire        id_mem_read;
+    wire        id_mem_write;
+    wire        id_alu_src;
+    wire [1:0]  id_alu_a_sel;
+    wire [3:0]  id_alu_ctrl;
+    wire [1:0]  id_wb_sel;
+    wire [2:0]  id_branch_type;
+    wire [1:0]  id_jump_type;
+    wire [2:0]  id_dm_ctrl;
+
+    wire [31:0] rf_rd1;
+    wire [31:0] rf_rd2;
     wire [31:0] wb_data;
-    wire        zero, negative, carry_out;
-    wire [3:0]  alu_ctrl_out;
-    wire [31:0] pc_plus4;
 
-    // 控制信号（ID级）
-    wire reg_write, mem_read, mem_write;
-    wire mem_to_reg, alu_src, branch, jump;
-    wire [1:0] alu_op;
 
-    // EX级信号
-    wire [31:0] ex_alu_a, ex_alu_b;
-    wire [31:0] ex_branch_target;
-    wire        ex_pc_src;
-    reg         branch_taken;
+    //中断处理信号
+    wire        id_csr_valid;
+    wire [1:0]  id_csr_cmd;
+    wire        id_csr_imm;
+    wire [11:0] id_csr_addr;
+    wire [4:0]  id_csr_zimm;
+    wire        id_mret;
+    reg         id_ex_csr_valid;
+    reg  [1:0]  id_ex_csr_cmd;
+    reg         id_ex_csr_imm;
+    reg  [11:0] id_ex_csr_addr;
+    reg  [4:0]  id_ex_csr_zimm;
+    reg         id_ex_mret;
+    
+    wire [31:0] csr_wdata;
+    wire [31:0] csr_rdata;
+    wire        irq_taken;
+    wire [31:0] irq_pc;
+    wire        mret_taken;
+    wire [31:0] mret_pc;
+    wire        redirect;
+    wire        irq_enable;
+    assign csr_wdata = id_ex_csr_imm ? {27'b0, id_ex_csr_zimm} : ex_rd1;
+    assign redirect = ex_jump_en | irq_taken | mret_taken;
+    assign irq_enable = (if_id_instr != 32'b0) && ~ex_jump_en;
 
-    //前递信号
-    wire [1:0] forwardA, forwardB;
-
-    //转发mux
-    wire [31:0] fwd_a, fwd_b;
-    //阻塞信号
-    wire stall;
-    wire mem_busy;
-    wire stall_all;
-    wire halt_self_loop;
-    //流水线寄存器
-    // IF/ID
-    reg [31:0] IF_ID_pc;
-    reg [31:0] IF_ID_inst;
-
-    // ID/EX
-    reg [31:0] ID_EX_pc;
-    reg [31:0] ID_EX_rdata1;
-    reg [31:0] ID_EX_rdata2;
-    reg [31:0] ID_EX_imm;
-    reg [4:0]  ID_EX_rs1, ID_EX_rs2, ID_EX_rd;
-    reg        ID_EX_reg_write, ID_EX_mem_read;
-    reg        ID_EX_mem_write, ID_EX_mem_to_reg;
-    reg        ID_EX_alu_src, ID_EX_branch, ID_EX_jump;
-    reg [1:0]  ID_EX_alu_op;
-    reg [2:0]  ID_EX_funct3;
-    reg        ID_EX_funct7_5;
-    reg [6:0]  ID_EX_inst_op;
-    wire is_jalr = (ID_EX_inst_op == 7'b1100111);
-
-    // EX/MEM
-    reg [31:0] EX_MEM_alu_result;
-    reg [31:0] EX_MEM_rdata2;
-    reg [4:0]  EX_MEM_rd;
-    reg [31:0] EX_MEM_pc_plus4;
-    reg        EX_MEM_reg_write, EX_MEM_mem_read;
-    reg        EX_MEM_mem_write, EX_MEM_mem_to_reg;
-    reg        EX_MEM_jump;
-    reg [2:0]  EX_MEM_funct3;
-
-    // MEM/WB
-    reg [31:0] MEM_WB_alu_result;
-    reg [31:0] MEM_WB_mem_rdata;
-    reg [4:0]  MEM_WB_rd;
-    reg [31:0] MEM_WB_pc_plus4;
-    reg        MEM_WB_reg_write, MEM_WB_mem_to_reg;
-    reg        MEM_WB_jump;
-
-    //模块实例化
-
-    // IF级
-    pc_reg u_pc (
-        .clk(clk), .rst(reset),
-        .step_en(step_en),
-        .stall(stall_all),
-        .flush(ex_pc_src),
-        .flush_addr(ex_branch_target),
-        .pc(pc)
-    );
-    // ID级：读 IF_ID 寄存器
-    ctrl u_ctrl (
-        .opcode(IF_ID_inst[6:0]),
-        .reg_write(reg_write), .mem_read(mem_read),
-        .mem_write(mem_write), .mem_to_reg(mem_to_reg),
-        .alu_src(alu_src),     .alu_op(alu_op),
-        .branch(branch),       .jump(jump)
-    );
-
-    regfile u_regfile (
+//中断实例
+    csr_irq_unit U_CSR_IRQ(
         .clk(clk),
-        .we(MEM_WB_reg_write & step_en), // 写口：MEM/WB级
-        .rs1(IF_ID_inst[19:15]),        // 读口：ID级
-        .rs2(IF_ID_inst[24:20]),
-        .rd(MEM_WB_rd),
-        .dbg_addr(dbg_reg_addr),
-        .wdata(wb_data),
-        .rdata1(rdata1), .rdata2(rdata2),
-        .dbg_data(dbg_reg_data)
+        .reset(reset),
+        .irq_pending(irq_pending),
+        .irq_enable(irq_enable),
+        .trap_pc(if_id_pc),
+        .csr_valid(id_ex_csr_valid),
+        .csr_cmd(id_ex_csr_cmd),
+        .csr_addr(id_ex_csr_addr),
+        .csr_wdata(csr_wdata),
+        .csr_rdata(csr_rdata),
+        .mret(id_ex_mret),
+        .irq_taken(irq_taken),
+        .irq_pc(irq_pc),
+        .mret_taken(mret_taken),
+        .mret_pc(mret_pc)
     );
 
 
-    // EX级：读 ID_EX 寄存器
-    alu_ctrl u_alu_ctrl (
-        .aluop(ID_EX_alu_op),
-        .funct3(ID_EX_funct3),
-        .funct7_5(ID_EX_funct7_5),
-        .alu_ctrl_out(alu_ctrl_out)
+    system_decode U_SYSTEM_DECODE(
+        .instr(if_id_instr),
+        .csr_valid(id_csr_valid),
+        .csr_cmd(id_csr_cmd),
+        .csr_imm(id_csr_imm),
+        .csr_addr(id_csr_addr),
+        .csr_zimm(id_csr_zimm),
+        .mret(id_mret)
+    );
+    decode_unit U_DECODE(
+        .instr(if_id_instr),
+        .rs1(id_rs1),
+        .rs2(id_rs2),
+        .rd(id_rd),
+        .imm(id_imm),
+        .reg_write(id_reg_write),
+        .mem_read(id_mem_read),
+        .mem_write(id_mem_write),
+        .alu_src(id_alu_src),
+        .alu_a_sel(id_alu_a_sel),
+        .alu_ctrl(id_alu_ctrl),
+        .wb_sel(id_wb_sel),
+        .branch_type(id_branch_type),
+        .jump_type(id_jump_type),
+        .dm_ctrl(id_dm_ctrl)
     );
 
-    alu u_alu (
-        .a(ex_alu_a),
-        .b(ex_alu_b),
-        .ctrl(alu_ctrl_out),
-        .result(alu_result),
-        .zero(zero),
-        .negative(negative),
-        .carry_out(carry_out)
-    );
-    imm_gen u_imm_gen (
-    .inst(IF_ID_inst),
-    .imm(imm)
+    regfile U_REGFILE(
+      .clk(clk),
+      .rst(reset),
+      .we(mem_wb_reg_write),
+      .rs1(id_rs1),
+      .rs2(id_rs2),
+      .rd(mem_wb_rd),
+      .wdata(wb_data),
+      .rdata1(rf_rd1),
+      .rdata2(rf_rd2)
     );
 
-    always @(*) begin
-        case (EX_MEM_funct3)
-            3'b000: begin // lb
-                case (EX_MEM_alu_result[1:0])
-                    2'b00: load_rdata = {{24{Data_in[7]}},  Data_in[7:0]};
-                    2'b01: load_rdata = {{24{Data_in[15]}}, Data_in[15:8]};
-                    2'b10: load_rdata = {{24{Data_in[23]}}, Data_in[23:16]};
-                    2'b11: load_rdata = {{24{Data_in[31]}}, Data_in[31:24]};
-                endcase
-            end
-            3'b001: begin // lh
-                if (EX_MEM_alu_result[1] == 1'b0) begin
-                    load_rdata = {{16{Data_in[15]}}, Data_in[15:0]};
-                end else begin
-                    load_rdata = {{16{Data_in[31]}}, Data_in[31:16]};
-                end
-            end
-            3'b010: load_rdata = Data_in; // lw
-            3'b100: begin // lbu
-                case (EX_MEM_alu_result[1:0])
-                    2'b00: load_rdata = {24'b0, Data_in[7:0]};
-                    2'b01: load_rdata = {24'b0, Data_in[15:8]};
-                    2'b10: load_rdata = {24'b0, Data_in[23:16]};
-                    2'b11: load_rdata = {24'b0, Data_in[31:24]};
-                endcase
-            end
-            3'b101: begin // lhu
-                if (EX_MEM_alu_result[1] == 1'b0) begin
-                    load_rdata = {16'b0, Data_in[15:0]};
-                end else begin
-                    load_rdata = {16'b0, Data_in[31:16]};
-                end
-            end
-            default: load_rdata = Data_in;
-        endcase
-    end
-    // MEM级：读 EX_MEM 寄存器
-    // 前递单元实例化
-    forwarding_unit u_fwd (
-    .id_ex_rs1      (ID_EX_rs1),
-    .id_ex_rs2      (ID_EX_rs2),
-    .ex_mem_rd      (EX_MEM_rd),
-    .ex_mem_reg_write(EX_MEM_reg_write),
-    .mem_wb_rd      (MEM_WB_rd),
-    .mem_wb_reg_write(MEM_WB_reg_write),
-    .forwardA       (forwardA),
-    .forwardB       (forwardB)
-    );
-    hazard_detection u_hzd (
-    .id_ex_mem_read(ID_EX_mem_read),
-    .id_ex_rd      (ID_EX_rd),
-    .if_id_rs1     (IF_ID_inst[19:15]),
-    .if_id_rs2     (IF_ID_inst[24:20]),
-    .stall         (stall)
-    );
-
-    assign mem_busy = (load_phase != 2'd0) || EX_MEM_mem_read;
-    assign halt_self_loop = (inst == 32'h0000006f);
-    assign stall_all = stall | mem_busy | halt_self_loop;
-
-
-
-    //流水线寄存器锁存逻辑
-
-    // IF/ID
     always @(posedge clk or posedge reset) begin
-        if (reset) begin
-            IF_ID_pc   <= 0;
-            IF_ID_inst <= 0;
-        end else if (step_en) begin
-            if (ex_pc_src) begin
-                IF_ID_pc   <= 0;
-                IF_ID_inst <= 0;
-            end else if (stall_all) begin  //什么都不写，保持原值
-            end else begin
-                IF_ID_pc   <= pc;
-                IF_ID_inst <= inst;
-            end
+        if (reset || id_ex_flush) begin
+            id_ex_pc <= 32'b0;
+            id_ex_rd1 <= 32'b0;
+            id_ex_rd2 <= 32'b0;
+            id_ex_imm <= 32'b0;
+            id_ex_rs1 <= 5'b0;
+            id_ex_rs2 <= 5'b0;
+            id_ex_rd <= 5'b0;
+            id_ex_reg_write <= 1'b0;
+            id_ex_mem_read <= 1'b0;
+            id_ex_mem_write <= 1'b0;
+            id_ex_alu_src <= 1'b0;
+            id_ex_alu_a_sel <= 2'b0;
+            id_ex_alu_ctrl <= 4'b0;
+            id_ex_wb_sel <= WB_ALU;
+            id_ex_branch_type <= 3'b0;
+            id_ex_jump_type <= 2'b0;
+            id_ex_dm_ctrl <= 3'b0;
+            id_ex_csr_valid <= 1'b0;
+            id_ex_csr_cmd   <= 2'b00;
+            id_ex_csr_imm   <= 1'b0;
+            id_ex_csr_addr  <= 12'b0;
+            id_ex_csr_zimm  <= 5'b0;
+            id_ex_mret      <= 1'b0;
+        end else begin
+            id_ex_pc <= if_id_pc;
+            id_ex_rd1 <= rf_rd1;
+            id_ex_rd2 <= rf_rd2;
+            id_ex_imm <= id_imm;
+            id_ex_rs1 <= id_rs1;
+            id_ex_rs2 <= id_rs2;
+            id_ex_rd <= id_rd;
+            id_ex_reg_write <= id_csr_valid ? (id_rd != 5'b0) : id_reg_write;
+            id_ex_mem_read <= id_mem_read;
+            id_ex_mem_write <= id_mem_write;
+            id_ex_alu_src <= id_alu_src;
+            id_ex_alu_a_sel <= id_alu_a_sel;
+            id_ex_alu_ctrl <= id_alu_ctrl;
+            id_ex_wb_sel    <= id_csr_valid ? WB_CSR : id_wb_sel;
+            id_ex_branch_type <= id_branch_type;
+            id_ex_jump_type <= id_jump_type;
+            id_ex_dm_ctrl <= id_dm_ctrl;
+            id_ex_csr_valid <= id_csr_valid;
+            id_ex_csr_cmd   <= id_csr_cmd;
+            id_ex_csr_imm   <= id_csr_imm;
+            id_ex_csr_addr  <= id_csr_addr;
+            id_ex_csr_zimm  <= id_csr_zimm;
+            id_ex_mret      <= id_mret;
         end
     end
 
-    // ID/EX
+    // EX
+    wire [1:0]  forwardA;
+    wire [1:0]  forwardB;
+    wire [31:0] ex_mem_forward_data;
+    wire [31:0] ex_rd1;
+    wire [31:0] ex_rd2;
+    wire [31:0] ex_alu_result;
+    wire [31:0] ex_jump_target;
+    wire        ex_jump_en;
+    wire [31:0] ex_pc4;
+
+    assign ex_pc4 = id_ex_pc + 32'd4;
+    assign ex_mem_forward_data =
+    (ex_mem_wb_sel == WB_PC4) ? ex_mem_pc4 :
+    (ex_mem_wb_sel == WB_CSR) ? ex_mem_csr_rdata :
+                                ex_mem_alu_result;
+
+    forwarding_unit U_FORWARDING(
+        .id_ex_rs1(id_ex_rs1),
+        .id_ex_rs2(id_ex_rs2),
+        .ex_mem_reg_write(ex_mem_reg_write && (ex_mem_wb_sel != WB_MEM)),
+        .ex_mem_rd(ex_mem_rd),
+        .mem_wb_reg_write(mem_wb_reg_write),
+        .mem_wb_rd(mem_wb_rd),
+        .forwardA(forwardA),
+        .forwardB(forwardB)
+    );
+
+    assign ex_rd1 =
+        (forwardA == 2'b10) ? ex_mem_forward_data :
+        (forwardA == 2'b01) ? wb_data :
+                              id_ex_rd1;
+
+    assign ex_rd2 =
+        (forwardB == 2'b10) ? ex_mem_forward_data :
+        (forwardB == 2'b01) ? wb_data :
+                              id_ex_rd2;
+
+    execute_unit U_EXECUTE(
+        .pc(id_ex_pc),
+        .rd1(ex_rd1),
+        .rd2(ex_rd2),
+        .imm(id_ex_imm),
+        .alu_a_sel(id_ex_alu_a_sel),
+        .alu_src(id_ex_alu_src),
+        .alu_ctrl(id_ex_alu_ctrl),
+        .branch_type(id_ex_branch_type),
+        .jump_type(id_ex_jump_type),
+        .alu_result(ex_alu_result),
+        .jump_target(ex_jump_target),
+        .jump_en(ex_jump_en)
+    );
+
     always @(posedge clk or posedge reset) begin
         if (reset) begin
-            ID_EX_pc         <= 0;
-            ID_EX_rdata1     <= 0;
-            ID_EX_rdata2     <= 0;
-            ID_EX_imm        <= 0;
-            ID_EX_rs1        <= 0;
-            ID_EX_rs2        <= 0;
-            ID_EX_rd         <= 0;
-            ID_EX_reg_write  <= 0;
-            ID_EX_mem_read   <= 0;
-            ID_EX_mem_write  <= 0;
-            ID_EX_mem_to_reg <= 0;
-            ID_EX_alu_src    <= 0;
-            ID_EX_branch     <= 0;
-            ID_EX_jump       <= 0;
-            ID_EX_alu_op     <= 0;
-            ID_EX_funct3     <= 0;
-            ID_EX_funct7_5   <= 0;
-            ID_EX_inst_op    <= 0;
-        end else if (step_en) begin
-            if (stall_all || ex_pc_src) begin//如果阻塞或flush，ID/EX 寄存器都清零（NOP）    
-                ID_EX_pc         <= 0;
-                ID_EX_rdata1     <= 0;
-                ID_EX_rdata2     <= 0;
-                ID_EX_imm        <= 0;
-                ID_EX_rs1        <= 0;
-                ID_EX_rs2        <= 0;
-                ID_EX_rd         <= 0;
-                ID_EX_reg_write  <= 0;
-                ID_EX_mem_read   <= 0;
-                ID_EX_mem_write  <= 0;
-                ID_EX_mem_to_reg <= 0;
-                ID_EX_alu_src    <= 0;
-                ID_EX_branch     <= 0;
-                ID_EX_jump       <= 0;
-                ID_EX_alu_op     <= 0;
-                ID_EX_funct3     <= 0;
-                ID_EX_funct7_5   <= 0;
-                ID_EX_inst_op    <= 0;
-            end else begin
-                ID_EX_pc         <= IF_ID_pc;
-                ID_EX_rdata1     <= rdata1;
-                ID_EX_rdata2     <= rdata2;
-                ID_EX_imm        <= imm;
-                ID_EX_rs1        <= IF_ID_inst[19:15];
-                ID_EX_rs2        <= IF_ID_inst[24:20];
-                ID_EX_rd         <= IF_ID_inst[11:7];
-                ID_EX_reg_write  <= reg_write;
-                ID_EX_mem_read   <= mem_read;
-                ID_EX_mem_write  <= mem_write;
-                ID_EX_mem_to_reg <= mem_to_reg;
-                ID_EX_alu_src    <= alu_src;
-                ID_EX_branch     <= branch;
-                ID_EX_jump       <= jump;
-                ID_EX_alu_op     <= alu_op;
-                ID_EX_funct3     <= IF_ID_inst[14:12];
-                ID_EX_funct7_5   <= IF_ID_inst[30];
-                ID_EX_inst_op    <= IF_ID_inst[6:0];
-            end
+            ex_mem_alu_result <= 32'b0;
+            ex_mem_store_data <= 32'b0;
+            ex_mem_pc4 <= 32'b0;
+            ex_mem_rd <= 5'b0;
+            ex_mem_reg_write <= 1'b0;
+            ex_mem_mem_read <= 1'b0;
+            ex_mem_mem_write <= 1'b0;
+            ex_mem_wb_sel <= WB_ALU;
+            ex_mem_dm_ctrl <= 3'b0;
+            ex_mem_csr_rdata <= 32'b0;
+        end else begin
+            ex_mem_alu_result <= ex_alu_result;
+            ex_mem_store_data <= ex_rd2;
+            ex_mem_pc4 <= ex_pc4;
+            ex_mem_rd <= id_ex_rd;
+            ex_mem_reg_write <= id_ex_reg_write;
+            ex_mem_mem_read <= id_ex_mem_read;
+            ex_mem_mem_write <= id_ex_mem_write;
+            ex_mem_wb_sel <= id_ex_wb_sel;
+            ex_mem_dm_ctrl <= id_ex_dm_ctrl;
+            ex_mem_csr_rdata <= csr_rdata;
         end
     end
 
-    // EX/MEM
+    // MEM
+    assign Addr_out = ex_mem_alu_result;
+    assign Data_out = ex_mem_store_data;
+    assign mem_w = ex_mem_mem_write;
+    assign dm_ctrl = ex_mem_dm_ctrl;
+
     always @(posedge clk or posedge reset) begin
         if (reset) begin
-            EX_MEM_alu_result <= 0;
-            EX_MEM_rdata2     <= 0;
-            EX_MEM_rd         <= 0;
-            EX_MEM_pc_plus4   <= 0;
-            EX_MEM_reg_write  <= 0;
-            EX_MEM_mem_read   <= 0;
-            EX_MEM_mem_write  <= 0;
-            EX_MEM_mem_to_reg <= 0;
-            EX_MEM_jump       <= 0;
-            EX_MEM_funct3     <= 0;
-        end else if (step_en) begin
-            if ((load_phase == 2'd1) || (load_phase == 2'd2) || (load_phase == 2'd0 && EX_MEM_mem_read)) begin
-                EX_MEM_alu_result <= EX_MEM_alu_result;
-                EX_MEM_rdata2     <= EX_MEM_rdata2;
-                EX_MEM_rd         <= EX_MEM_rd;
-                EX_MEM_pc_plus4   <= EX_MEM_pc_plus4;
-                EX_MEM_reg_write  <= EX_MEM_reg_write;
-                EX_MEM_mem_read   <= EX_MEM_mem_read;
-                EX_MEM_mem_write  <= EX_MEM_mem_write;
-                EX_MEM_mem_to_reg <= EX_MEM_mem_to_reg;
-                EX_MEM_jump       <= EX_MEM_jump;
-                EX_MEM_funct3     <= EX_MEM_funct3;
-            end else begin
-                EX_MEM_alu_result <= alu_result;
-                EX_MEM_rdata2     <= fwd_b; //转发后的 rdata2 写入 EX/MEM 寄存器
-                EX_MEM_rd         <= ID_EX_rd;
-                EX_MEM_pc_plus4   <= ID_EX_pc + 4;
-                EX_MEM_reg_write  <= ID_EX_reg_write;
-                EX_MEM_mem_read   <= ID_EX_mem_read;
-                EX_MEM_mem_write  <= ID_EX_mem_write;
-                EX_MEM_mem_to_reg <= ID_EX_mem_to_reg;
-                EX_MEM_jump       <= ID_EX_jump;
-                EX_MEM_funct3     <= ID_EX_funct3;
-            end
+            mem_wb_alu_result <= 32'b0;
+            mem_wb_mem_data <= 32'b0;
+            mem_wb_pc4 <= 32'b0;
+            mem_wb_rd <= 5'b0;
+            mem_wb_reg_write <= 1'b0;
+            mem_wb_wb_sel <= WB_ALU;
+            mem_wb_csr_rdata <= 32'b0;
+        end else begin
+            mem_wb_alu_result <= ex_mem_alu_result;
+            mem_wb_mem_data <= Data_in;
+            mem_wb_pc4 <= ex_mem_pc4;
+            mem_wb_rd <= ex_mem_rd;
+            mem_wb_reg_write <= ex_mem_reg_write;
+            mem_wb_wb_sel <= ex_mem_wb_sel;
+            mem_wb_csr_rdata <= ex_mem_csr_rdata;
         end
     end
 
-    // MEM/WB
-    always @(posedge clk or posedge reset) begin
-        if (reset) begin
-            MEM_WB_alu_result <= 0;
-            MEM_WB_mem_rdata  <= 0;
-            MEM_WB_rd         <= 0;
-            MEM_WB_pc_plus4   <= 0;
-            MEM_WB_reg_write  <= 0;
-            MEM_WB_mem_to_reg <= 0;
-            MEM_WB_jump       <= 0;
-        end else if (step_en) begin
-            if (load_phase == 2'd3) begin
-                MEM_WB_alu_result <= EX_MEM_alu_result;
-                MEM_WB_mem_rdata  <= load_data_buf;
-                MEM_WB_rd         <= EX_MEM_rd;
-                MEM_WB_pc_plus4   <= EX_MEM_pc_plus4;
-                MEM_WB_reg_write  <= EX_MEM_reg_write;
-                MEM_WB_mem_to_reg <= EX_MEM_mem_to_reg;
-                MEM_WB_jump       <= EX_MEM_jump;
-            end else if (mem_busy) begin
-                MEM_WB_alu_result <= MEM_WB_alu_result;
-                MEM_WB_mem_rdata  <= MEM_WB_mem_rdata;
-                MEM_WB_rd         <= MEM_WB_rd;
-                MEM_WB_pc_plus4   <= MEM_WB_pc_plus4;
-                MEM_WB_reg_write  <= MEM_WB_reg_write;
-                MEM_WB_mem_to_reg <= MEM_WB_mem_to_reg;
-                MEM_WB_jump       <= MEM_WB_jump;
-            end else begin
-                MEM_WB_alu_result <= EX_MEM_alu_result;
-                MEM_WB_mem_rdata  <= mem_rdata_q;       // 同步 RAM 输出打一拍后再写回
-                MEM_WB_rd         <= EX_MEM_rd;
-                MEM_WB_pc_plus4   <= EX_MEM_pc_plus4;
-                MEM_WB_reg_write  <= EX_MEM_reg_write;
-                MEM_WB_mem_to_reg <= EX_MEM_mem_to_reg;
-                MEM_WB_jump       <= EX_MEM_jump;
-            end
-        end
-    end
-    assign PC_out   = pc;
-    assign Addr_out = EX_MEM_alu_result;
-    assign Data_out = EX_MEM_rdata2;
-    assign dbg_alu_a = ex_alu_a;
-    assign dbg_alu_b = ex_alu_b;
-    assign dbg_alu_out = alu_result;
-    assign mem_w    = EX_MEM_mem_write;
-    assign mem_funct3 = EX_MEM_funct3;
-    assign CPU_MIO  = EX_MEM_mem_read;
-    assign inst = inst_in;
-    assign mem_rdata = load_rdata;
-    always @(posedge clk or posedge reset) begin
-        if (reset) begin
-            mem_rdata_q <= 0;
-            load_phase  <= 2'd0;
-            load_data_buf <= 0;
-        end else if (step_en) begin
-            mem_rdata_q <= mem_rdata;
-            case (load_phase)
-                2'd0: begin
-                    if (EX_MEM_mem_read) begin
-                        load_phase <= 2'd1;
-                    end
-                end
-                2'd1: begin
-                    load_phase <= 2'd2;
-                end
-                2'd2: begin
-                    load_data_buf <= mem_rdata;
-                    load_phase <= 2'd3;
-                end
-                2'd3: begin
-                    load_phase <= 2'd0;
-                end
-                default: begin
-                    load_phase <= 2'd0;
-                end
-            endcase
-        end
-    end
-    // 前递逻辑
-    assign fwd_a = (forwardA == 2'b10) ? EX_MEM_alu_result :
-               (forwardA == 2'b01) ? wb_data            :
-                                     ID_EX_rdata1;
+    // WB
+   assign wb_data =
+    (mem_wb_wb_sel == WB_MEM) ? mem_wb_mem_data :
+    (mem_wb_wb_sel == WB_PC4) ? mem_wb_pc4 :
+    (mem_wb_wb_sel == WB_CSR) ? mem_wb_csr_rdata :
+                                mem_wb_alu_result;
 
-    assign fwd_b = (forwardB == 2'b10) ? EX_MEM_alu_result :
-               (forwardB == 2'b01) ? wb_data            :
-                                     ID_EX_rdata2;
-    //EX 级组合逻辑
-
-    assign ex_alu_a = (ID_EX_inst_op == 7'b0110111) ? 32'b0    :
-                  (ID_EX_inst_op == 7'b0010111) ? ID_EX_pc :
-                                                   fwd_a;
-    assign ex_alu_b = ID_EX_alu_src ? ID_EX_imm : fwd_b;
-    assign ex_branch_target = is_jalr ? ((fwd_a + ID_EX_imm)&32'hFFFFFFFE) : (ID_EX_pc + ID_EX_imm);
-    assign ex_pc_src        = ID_EX_jump | (ID_EX_branch & branch_taken);
-
-    always @(*) begin
-        case (ID_EX_funct3)
-            3'b000: branch_taken = zero;
-            3'b001: branch_taken = ~zero;
-            3'b100: branch_taken = negative;
-            3'b101: branch_taken = ~negative;
-            3'b110: branch_taken = carry_out;
-            3'b111: branch_taken = ~carry_out;
-            default: branch_taken = 0;
-        endcase
-    end
-
-    //WB 级组合逻辑
-    assign pc_plus4 = pc + 4;
-    assign wb_data  = MEM_WB_jump       ? MEM_WB_pc_plus4  :
-                      MEM_WB_mem_to_reg ? MEM_WB_mem_rdata :
-                                          MEM_WB_alu_result;
+    // Hazard
+    hazard_unit U_HAZARD(
+        .id_ex_mem_read(id_ex_mem_read),
+        .id_ex_rd(id_ex_rd),
+        .if_id_rs1(id_rs1),
+        .if_id_rs2(id_rs2),
+        .jump_en(redirect),
+        .pc_write(pc_write),
+        .if_id_write(if_id_write),
+        .id_ex_flush(id_ex_flush),
+        .if_id_flush(if_id_flush)
+    );
 
 endmodule

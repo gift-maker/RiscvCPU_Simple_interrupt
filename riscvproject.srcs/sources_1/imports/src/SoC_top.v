@@ -1,222 +1,280 @@
-`timescale 1ns/1ps
+`timescale 1ns / 1ps
 
 module SoC_top(
     input         clk,
-    input         rstn,          
-    input  [4:0]  btn_i,          
-    input  [15:0] sw_i,            
-    output [7:0]  disp_an_o,       
-    output [7:0]  disp_seg_o,     
-    output [15:0] led_o            
+    input         rstn,
+    input  [4:0]  btn_i,
+    input  [15:0] sw_i,
+    output [7:0]  disp_an_o,
+    output [7:0]  disp_seg_o,
+    output [15:0] led_o
 );
-// CPU ↔ 总线
+    wire [31:0] Addr_out;
+    wire [31:0] Data_out;
+    wire [31:0] PC_out;
+    wire [2:0]  dm_ctrl;
     wire        mem_w;
-    wire [2:0]  mem_funct3;
-    wire [31:0] PC_out, Addr_out, Data_out, Data_in;
-    wire        CPU_MIO;
-    wire        MIO_ready;
-    wire [31:0] cpu_dbg_reg_data;
-    wire [31:0] cpu_dbg_alu_a;
-    wire [31:0] cpu_dbg_alu_b;
-    wire [31:0] cpu_dbg_alu_out;
-    wire [31:0] inst_in;
 
-    // 总线 ↔ DMEM
-    wire [31:0] ram_data_out, ram_data_in;
-    wire [9:0]  ram_addr;
-    wire        data_ram_we;
+    wire [31:0] spo;
 
-    // 总线 ↔ 外设
-    wire        GPIOf_w, GPIOe_we, counter_we;
+    wire [31:0] Data_read;
+    wire [31:0] Data_write_to_dm;
+    wire [3:0]  wea_mem;
+
+    wire [31:0] douta;
+
+    wire        GPIOe0000000_we;
+    wire        GPIOf0000000_we;
     wire [31:0] Peripheral_in;
+    wire [9:0]  ram_addr;
+    wire [31:0] ram_data_in;
 
-    // SPIO
-    wire [15:0] led_out;
-    wire [1:0]  counter_set;
-
-    // Counter
-    wire [31:0] counter_out;
-    wire        counter0_OUT, counter1_OUT, counter2_OUT;
-
-    // Multi_8CH32 ↔ SSeg7
-    wire [31:0] disp_num;
-    wire [31:0] run_disp_num;
+    wire [31:0] Disp_num;
+    wire [7:0]  LE_out;
     wire [7:0]  point_out;
-    wire        blink_out;
-    wire rst;
-    reg  [25:0] clk_div_cnt;
-    reg         fast_bit_d;
-    reg         slow_bit_d;
-    wire        cpu_clk;
-    wire        cpu_step;
-    wire [2:0]  disp_mode;
-    wire [1:0]  demo_mode;
-    wire [15:0] spio_led;
-    wire [15:0] running_led;
-    wire [31:0] mem_addr_disp;
-    wire [4:0]  dbg_reg_addr;
-    assign rst = ~rstn;
-    assign disp_mode = sw_i[7:5];
-    assign demo_mode = sw_i[4:3];
-    assign MIO_ready = 1'b1;
-    assign cpu_clk = clk;
-    assign dbg_reg_addr = (demo_mode == 2'b10) ? clk_div_cnt[25:21] : {2'b0, sw_i[2:0]};
 
-    always @(posedge clk or posedge rst) begin
-        if (rst) begin
-            clk_div_cnt <= 26'd0;
-            fast_bit_d <= 1'b0;
-            slow_bit_d <= 1'b0;
-        end else begin
-            clk_div_cnt <= clk_div_cnt + 1'b1;
-            fast_bit_d <= clk_div_cnt[18];
-            slow_bit_d <= clk_div_cnt[23];
-        end
-    end
+    wire [15:0] LED_out;
 
-    assign cpu_step = sw_i[2] ? (clk_div_cnt[18] & ~fast_bit_d) :
-                                (clk_div_cnt[23] & ~slow_bit_d);
+    wire        Clk_CPU;
+    wire [31:0] clkdiv;
 
-    assign running_led = (demo_mode == 2'b00) ? (16'h0001 << clk_div_cnt[25:22]) :
-                         (demo_mode == 2'b01) ? (16'h0001 << clk_div_cnt[25:22]) :
-                         (demo_mode == 2'b10) ? (cpu_dbg_reg_data[15:0] + 16'd1) :
-                                                spio_led;
+    wire        counter0_OUT;
+    wire        counter1_OUT;
+    wire        counter2_OUT;
 
-    assign run_disp_num = (demo_mode == 2'b00) ? {16'hCAFE, running_led} :
-                          (demo_mode == 2'b01) ? {28'h0000000, clk_div_cnt[25:22]} :
-                          (demo_mode == 2'b10) ? (cpu_dbg_reg_data + 32'd1) :
-                                                 {16'h0000, spio_led};
+    wire [4:0]  BTN_out;
+    wire [15:0] SW_out;
+//中断处理信号
+  //定时器中断
+    wire        timer_irq;
+    wire [31:0] counter_out;
+    wire        timer_sel;
+    wire        timer_rd;
+    wire        timer_counter_we;    
+    wire [1:0]  timer_counter_ch;
+    wire [31:0] timer_counter_val;
+    wire [31:0] timer_rdata;
+    wire [31:0] Cpu_data4bus_mio;
+    wire [31:0] Cpu_data4bus;
+    
+  //按键中断(外部中断)
+    wire        button_irq;
+    wire [4:0]  button_pending;
+    wire [4:0]  button_mask;
+    wire [4:0]  button_clear;
+    
+    wire        button_mmio_sel;
+    wire        button_mmio_rd;
+    wire [31:0] button_rdata;
+    
+    wire [11:0] irq_pending;
 
-    assign mem_addr_disp = {22'd0, ram_addr};
-    assign led_o = (disp_mode == 3'b000) ? running_led : spio_led;
+  //内部（软件）中断
+    
+    wire        software_irq;
+    wire        sw_mmio_sel;
+    wire        sw_mmio_rd;
+    wire [31:0] sw_rdata;
 
-    Multi_8CH32 u_multi_8ch32(
-        .clk(clk),
-        .rst(rst),
-        .EN(1'b1),
-        .point_in(8'b0),
-        .LES(8'hff),
-        .Test(disp_mode),
-        .data0(run_disp_num),
-        .data1(PC_out),
-        .data2(inst_in),
-        .data3(counter_out),
-        .data4(mem_addr_disp),
-        .data5(Data_out),
-        .data6(Data_in),
-        .data7(cpu_dbg_reg_data),
-        .point_out(point_out),
-        .blink_out(blink_out),
-        .disp_num(disp_num)
+    assign Cpu_data4bus =
+    timer_rd        ? timer_rdata :
+    button_mmio_rd  ? button_rdata :
+    sw_mmio_rd      ? sw_rdata :
+                      Cpu_data4bus_mio;
+    
+//定时中断处理
+    timer_irq_bridge U_TIMER_IRQ_BRIDGE(
+        .timer_clk(clkdiv[6]),
+        .cpu_clk(Clk_CPU),
+        .reset(~rstn),
+        .timer_raw(counter0_OUT),
+        .timer_irq(timer_irq)
     );
-
-    wire [3:0] ram_wea;
-    wire [3:0] ram_wea_pulse;
-    wire [31:0] ram_wdata;
-
-    assign ram_wea = (mem_w && (mem_funct3 == 3'b000)) ? (4'b0001 << Addr_out[1:0]) :
-                     (mem_w && (mem_funct3 == 3'b001)) ? (Addr_out[1] ? 4'b1100 : 4'b0011) :
-                     (mem_w && (mem_funct3 == 3'b010)) ? 4'b1111 :
-                     4'b0000;
-
-    assign ram_wdata = (mem_funct3 == 3'b000) ? ({24'b0, Data_out[7:0]} << (Addr_out[1:0] * 8)) :
-                       (mem_funct3 == 3'b001) ? ({16'b0, Data_out[15:0]} << (Addr_out[1] * 16)) :
-                                                Data_out;
-    assign ram_wea_pulse = cpu_step ? ram_wea : 4'b0000;
-    // 1. SCPU
-    SCPU u_cpu(
-        .clk(cpu_clk), .reset(rst),
-        .step_en(cpu_step),
-        .MIO_ready(1'b1),
-        .dbg_reg_addr(dbg_reg_addr),
-        .inst_in(inst_in),
-        .Data_in(Data_in),
-        .mem_w(mem_w),
-        .mem_funct3(mem_funct3),
-        .PC_out(PC_out),
-        .Addr_out(Addr_out),
-        .Data_out(Data_out),
-        .dbg_reg_data(cpu_dbg_reg_data),
-        .dbg_alu_a(cpu_dbg_alu_a),
-        .dbg_alu_b(cpu_dbg_alu_b),
-        .dbg_alu_out(cpu_dbg_alu_out),
-        .CPU_MIO(CPU_MIO),
-        .INT(1'b0)
-    );
-
-    ROM_D u_imem(
-        .a(PC_out[11:2]),
-        .spo(inst_in)
-    );
-
-    // 3. MIO_BUS
-    MIO_BUS u_mio(
-        .clk(cpu_clk), .rst(rst),
-        .BTN(btn_i[3:0]), .SW(sw_i[7:0]),
-        .mem_w(mem_w),
-        .Cpu_data2bus(Data_out),
+    timer_mmio_decode U_TIMER_MMIO(
         .addr_bus(Addr_out),
-        .ram_data_out(ram_data_out),
-        .led_out(led_out),
+        .cpu_data2bus(Data_out),
+        .mem_w(mem_w),
         .counter_out(counter_out),
         .counter0_out(counter0_OUT),
         .counter1_out(counter1_OUT),
         .counter2_out(counter2_OUT),
-        .Cpu_data4bus(Data_in),
-        .ram_data_in(ram_data_in),
+        .timer_sel(timer_sel),
+        .timer_rd(timer_rd),
+        .counter_we(timer_counter_we),
+        .counter_ch(timer_counter_ch),
+        .counter_val(timer_counter_val),
+        .timer_rdata(timer_rdata)
+    );
+//按键中断实例
+    button_mmio_decode U_BUTTON_MMIO(
+        .clk(~Clk_CPU),
+        .reset(~rstn),
+        .addr_bus(Addr_out),
+        .cpu_data2bus(Data_out),
+        .mem_w(mem_w),
+        .btn_pending(button_pending),
+        .btn_mmio_sel(button_mmio_sel),
+        .btn_mmio_rd(button_mmio_rd),
+        .btn_mask(button_mask),
+        .btn_clear(button_clear),
+        .btn_rdata(button_rdata)
+    );
+
+    button_irq_source U_BUTTON_IRQ_SOURCE(
+        .clk(~Clk_CPU),
+        .reset(~rstn),
+        .btn_in(BTN_out),
+        .btn_mask(button_mask),
+        .btn_clear(button_clear),
+        .btn_irq(button_irq),
+        .btn_pending(button_pending)
+    );
+   //内部中断实例
+    software_irq_mmio U_SOFTWARE_IRQ_MMIO(
+    .clk(~Clk_CPU),
+    .reset(~rstn),
+    .addr_bus(Addr_out),
+    .cpu_data2bus(Data_out),
+    .mem_w(mem_w),
+    .software_irq(software_irq),
+    .sw_mmio_sel(sw_mmio_sel),
+    .sw_mmio_rd(sw_mmio_rd),
+    .sw_rdata(sw_rdata)
+    );
+   
+    irq_sources U_IRQ_SOURCES(
+        .software_irq(software_irq),
+        .timer_irq(timer_irq),
+        .button_irq(button_irq),
+        .irq_pending(irq_pending)
+    );
+    SCPU U1_SCPU(
+        .Data_in(Data_read),
+        .irq_pending(irq_pending),     //中断处理接入经过time_irq处理过的信号，之后改成接入中断向量
+        .clk(Clk_CPU),
+        .inst_in(spo),
+        .reset(~rstn),
+        .Addr_out(Addr_out),
+        .Data_out(Data_out),
+        .PC_out(PC_out),
+        .dm_ctrl(dm_ctrl),
+        .mem_w(mem_w)
+    );
+
+    ROM_D U2_ROM_D(
+        .a(PC_out[11:2]),
+        .spo(spo)
+    );
+
+    dm_control U3_dm_control(
+        .Addr_in(Addr_out),
+        .Data_read_from_dm(Cpu_data4bus),
+        .Data_write(ram_data_in),
+        .dm_ctrl(dm_ctrl),
+        .mem_w(mem_w),
+        .Data_read(Data_read),
+        .Data_write_to_dm(Data_write_to_dm),
+        .wea_mem(wea_mem)
+    );
+    wire data_ram_access;
+    wire [3:0] ram_wea_real;
+    assign data_ram_access = (Addr_out[31:28] != 4'hE) && (Addr_out[31:28] != 4'hF);
+    assign ram_wea_real = data_ram_access ? wea_mem : 4'b0000;
+    RAM_B U4_RAM_B(
+        .addra(ram_addr),
+        .clka(~clk),
+        .dina(Data_write_to_dm),
+        .wea(ram_wea_real),
+        .douta(douta)
+    );
+
+    MIO_BUS U4_MIO_BUS(
+        .BTN(BTN_out),
+        .Cpu_data2bus(Data_out),
+        .SW(SW_out),
+        .addr_bus(Addr_out),
+        .led_out(LED_out),
+        .mem_w(mem_w),
+        .ram_data_out(douta[31:0]),
+        .Cpu_data4bus(Cpu_data4bus_mio),
+        .GPIOe0000000_we(GPIOe0000000_we),
+        .GPIOf0000000_we(GPIOf0000000_we),
+        .Peripheral_in(Peripheral_in),
         .ram_addr(ram_addr),
-        .data_ram_we(data_ram_we),
-        .GPIOf0000000_w(GPIOf_w),
-        .GPIOe0000000_we(GPIOe_we),
-        .counter_we(counter_we),
-        .Peripheral_in(Peripheral_in)
+        .ram_data_in(ram_data_in)
     );
 
-    RAM_B u_dmem(
-        .clka(cpu_clk),
-        .wea(data_ram_we ? ram_wea_pulse : 4'b0000),
-        .addra(ram_addr[9:0]),
-        .dina(data_ram_we ? ram_wdata : ram_data_in),
-        .douta(ram_data_out)
+    Multi_8CH32 U5_Multi_8CH32(
+        .clk(~Clk_CPU),
+        .rst(~rstn),
+        .EN(GPIOe0000000_we),
+        .Switch(SW_out[7:5]),
+        .point_in({clkdiv[31:0], clkdiv[31:0]}),
+        .LES(~64'h00000000),
+        .data0(Peripheral_in),
+        .data1({1'b0, 1'b0, PC_out[31:2]}),
+        .data2(spo),
+        .data3(32'h0000),
+        .data4(Addr_out),
+        .data5(Data_out),
+        .data6(Cpu_data4bus),
+        .data7(PC_out),
+        .point_out(point_out),
+        .LE_out(LE_out),
+        .Disp_num(Disp_num)
     );
 
-    // 5. SPIO
-    SPIO u_spio(
-        .clk(cpu_clk), .rst(rst),
-        .en(cpu_step),
-        .EN(GPIOf_w),
-        .P_Data(Peripheral_in),
-        .counter_set(counter_set),
-        .LED_out(led_out),
-        .led(spio_led),
-        .GPIOf0()
-    );
-
-    // 6. SSeg7
-    SSeg7 u_sseg7(
-        .clk(clk), .rst(rst),
-        .SW0(sw_i[0]), .flash(1'b0),
-        .Hexs(disp_num),
+    SSeg7 U6_SSeg7(
+        .Hexs(Disp_num),
+        .LES(LE_out),
+        .SW0(SW_out[0]),
+        .clk(clk),
+        .flash(clkdiv[10]),
         .point(point_out),
-        .LES({8{blink_out}}),
+        .rst(~rstn),
         .seg_an(disp_an_o),
         .seg_sout(disp_seg_o)
     );
 
-    // 7. Counter_x
-    Counter_x u_counter(
-        .clk(cpu_clk),
-        .rst(rst),
-        .en(cpu_step),
-        .clk0(cpu_clk),
-        .clk1(cpu_clk),
-        .clk2(cpu_clk),
-        .counter_we(counter_we),
-        .counter_val(Peripheral_in),
-        .counter_ch(counter_set),
+    SPIO U7_SPIO(
+        .EN(GPIOf0000000_we & ~timer_sel & ~button_mmio_sel & ~sw_mmio_sel),
+        .P_Data(Peripheral_in),
+        .clk(~Clk_CPU),
+        .rst(~rstn),
+        .LED_out(LED_out),
+        .counter_set(),
+        .led(led_o)
+    );
+
+    clk_div U8_clk_div(
+        .SW2(SW_out[2]),
+        .clk(clk),
+        .rst(~rstn),
+        .Clk_CPU(Clk_CPU),
+        .clkdiv(clkdiv)
+    );
+
+    Counter_x U9_Counter_x(
+        .clk(~Clk_CPU),
+        .clk0(clkdiv[6]),
+        .clk1(clkdiv[9]),
+        .clk2(clkdiv[11]),
+        .counter_ch(timer_counter_ch),
+        .counter_val(timer_counter_val),
+        .counter_we(timer_counter_we),
+        .counter_out(counter_out),
         .counter0_OUT(counter0_OUT),
         .counter1_OUT(counter1_OUT),
         .counter2_OUT(counter2_OUT),
-        .counter_out(counter_out)
+        .rst(~rstn)
     );
+
+    Enter U10_Enter(
+        .clk(clk),
+        .BTN(btn_i),
+        .SW(sw_i),
+        .BTN_out(BTN_out),
+        .SW_out(SW_out)
+    );
+
 endmodule
